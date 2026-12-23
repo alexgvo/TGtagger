@@ -6,9 +6,9 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from hypertag.config import ROOT, Settings
-from hypertag.storage import APPLICATION_ID, SCHEMA_VERSION, Store
-from hypertag.tags import (
+from tgtagger.config import ROOT, Settings
+from tgtagger.storage import APPLICATION_ID, SCHEMA_VERSION, Store
+from tgtagger.tags import (
     TagValidationError,
     filter_new_tags,
     filter_tags,
@@ -63,7 +63,7 @@ class ConfigurationTests(unittest.TestCase):
     def test_actual_cli_config_check(self):
         env = {**os.environ, "TELEGRAM_API_KEY": "123:dummy", "BOT_ADMIN_USER_ID": "42", "GEMINI_API_KEY": "dummy"}
         completed = subprocess.run(
-            [sys.executable, "-m", "hypertag", "--check-config"],
+            [sys.executable, "-m", "tgtagger", "--check-config"],
             cwd=ROOT,
             env=env,
             capture_output=True,

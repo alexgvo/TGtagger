@@ -10,7 +10,7 @@ Use `config.env` in the checkout root. Values provided through the process envir
 | `BOT_ADMIN_USER_ID` | Numeric ID allowed to manage the tag vocabulary, archive and admin tools. |
 | `GEMINI_API_KEY` | API key for the default AI method. Other methods may use different credentials. |
 
-Run `uv run --locked python -m hypertag --check-config` to catch incomplete settings without sending requests.
+Run `uv run --locked python -m tgtagger --check-config` to catch incomplete settings without sending requests.
 
 ## Tag selection
 

@@ -7,8 +7,8 @@ import aiohttp
 from aiohttp import web
 from aiohttp.abc import AbstractResolver
 
-from hypertag.config import Settings
-from hypertag.content import ContentFetcher, UnsafeURL
+from tgtagger.config import Settings
+from tgtagger.content import ContentFetcher, UnsafeURL
 
 
 class FixtureResolver(AbstractResolver):
@@ -101,14 +101,14 @@ class BrowserRouteTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_untrusted_domain_never_contacted(self):
-        from hypertag.content import caption_route
+        from tgtagger.content import caption_route
 
         route = self.make_route("https://youtube.com.evil.example/script")
         await caption_route(route)
         route.fetch.assert_not_awaited()
 
     async def test_allowed_host_redirect_not_followed(self):
-        from hypertag.content import caption_route
+        from tgtagger.content import caption_route
 
         route = self.make_route("https://www.youtube.com/script", status=302)
         await caption_route(route)
@@ -116,14 +116,14 @@ class BrowserRouteTests(unittest.IsolatedAsyncioTestCase):
         route.abort.assert_awaited_once()
 
     async def test_media_fetch_blocked(self):
-        from hypertag.content import caption_route
+        from tgtagger.content import caption_route
 
         route = self.make_route("https://www.youtube.com/video", resource_type="media")
         await caption_route(route)
         route.fetch.assert_not_awaited()
 
     async def test_allowed_https_fulfilled(self):
-        from hypertag.content import caption_route
+        from tgtagger.content import caption_route
 
         route = self.make_route("https://www.youtube.com/script")
         await caption_route(route)
@@ -132,21 +132,21 @@ class BrowserRouteTests(unittest.IsolatedAsyncioTestCase):
 
 class ShortenerTests(unittest.TestCase):
     def test_google_wrapper_target(self):
-        from hypertag.content import wrapper_destination
+        from tgtagger.content import wrapper_destination
 
         self.assertEqual(
             wrapper_destination("https://google.com/url?url=https%3A%2F%2Fexample.com"), "https://example.com"
         )
 
     def test_html_meta_refresh(self):
-        from hypertag.content import html_shortener_destination
+        from tgtagger.content import html_shortener_destination
 
         self.assertEqual(
             html_shortener_destination('<meta http-equiv="refresh" content="0; url=/page">', "bit.ly"), "/page"
         )
 
     def test_untrusted_page_meta_redirect_not_followed(self):
-        from hypertag.content import html_shortener_destination
+        from tgtagger.content import html_shortener_destination
 
         self.assertIsNone(
             html_shortener_destination('<meta http-equiv="refresh" content="0; url=/page">', "example.com")

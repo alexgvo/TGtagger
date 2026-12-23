@@ -4,9 +4,9 @@ from dataclasses import replace
 
 import httpx
 
-from hypertag.config import Settings
-from hypertag.providers import Provider, gemini_text
-from hypertag.telegram import Telegram, TelegramError
+from tgtagger.config import Settings
+from tgtagger.providers import Provider, gemini_text
+from tgtagger.telegram import Telegram, TelegramError
 
 
 class ProviderTests(unittest.IsolatedAsyncioTestCase):

@@ -6,13 +6,13 @@ from pathlib import Path
 
 from telethon.tl.types import MessageEntityBold, MessageEntityHashtag
 
-from hypertag.archive import ArchiveController, ArchivePost, build_edit, parse_range
-from hypertag.bot import Bot
-from hypertag.channel_posts import append_tags
-from hypertag.config import Settings
-from hypertag.content import LinkContent, UnsafeURL, extract_html, extract_urls, validate_public_url, youtube_video_id
-from hypertag.statistics import counts, render_graph
-from hypertag.storage import Store
+from tgtagger.archive import ArchiveController, ArchivePost, build_edit, parse_range
+from tgtagger.bot import Bot
+from tgtagger.channel_posts import append_tags
+from tgtagger.config import Settings
+from tgtagger.content import LinkContent, UnsafeURL, extract_html, extract_urls, validate_public_url, youtube_video_id
+from tgtagger.statistics import counts, render_graph
+from tgtagger.storage import Store
 
 OWNER = 42
 OTHER = 99
@@ -41,7 +41,7 @@ class FakeTelegram:
         self.answers.append((args, kwargs))
 
     async def identity(self):
-        return {"id": 123, "username": "HyperTagBot"}
+        return {"id": 123, "username": "TGtaggerBot"}
 
     async def can_edit(self, *_):
         return self.can_edit_value
@@ -122,7 +122,7 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.get_allowed_tags(), ["#Python", "#DevOps"])
 
     async def test_addressed_owner_tag_command(self):
-        await self.bot.dispatch(private("/tags@HyperTagBot set #Python"))
+        await self.bot.dispatch(private("/tags@TGtaggerBot set #Python"))
         self.assertEqual(self.store.get_allowed_tags(), ["#Python"])
 
     async def test_other_bot_address_does_not_mutate(self):
@@ -443,7 +443,7 @@ class PollTests(unittest.IsolatedAsyncioTestCase):
     async def test_actual_dispatch_advances_offset_after_update(self):
         import asyncio
 
-        from hypertag.__main__ import poll
+        from tgtagger.__main__ import poll
 
         offsets = []
         seen = []
@@ -468,7 +468,7 @@ class StatsCallbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_old_stats_callback_date_range(self):
         from unittest.mock import AsyncMock
 
-        from hypertag.statistics import Statistics
+        from tgtagger.statistics import Statistics
 
         with Store(":memory:") as store:
             stats = Statistics(store, FakeTelegram())
@@ -479,7 +479,7 @@ class StatsCallbackTests(unittest.IsolatedAsyncioTestCase):
             )
 
     def test_calendar_month_boundary(self):
-        from hypertag.statistics import next_period
+        from tgtagger.statistics import next_period
 
         self.assertEqual(next_period("monthly", datetime(2026, 2, 1, tzinfo=UTC)), datetime(2026, 3, 1, tzinfo=UTC))
 

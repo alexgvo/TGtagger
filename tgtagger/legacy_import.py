@@ -1,4 +1,4 @@
-"""Explicit, offline migration of a historical HyperTAG SQLite backup into a new file."""
+"""Explicit, offline migration of a historical TGtagger SQLite backup into a new file."""
 
 import json
 import os
@@ -133,7 +133,7 @@ def import_legacy(source_path: Path, destination_path: Path) -> int:
     # The source must be a standalone offline snapshot. immutable guarantees SQLite
     # cannot write locks or SHM files alongside it. The exclusive hard link means even
     # a competing creation of the target cannot be overwritten.
-    fd, temporary_name = tempfile.mkstemp(prefix=".hypertag-import-", suffix=".sqlite", dir=destination_path.parent)
+    fd, temporary_name = tempfile.mkstemp(prefix=".tgtagger-import-", suffix=".sqlite", dir=destination_path.parent)
     os.close(fd)
     temporary = Path(temporary_name)
     try:

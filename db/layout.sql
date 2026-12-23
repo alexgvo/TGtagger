@@ -1,4 +1,4 @@
--- HyperTAG's local state, version 1. Telegram ids are globally signed.
+-- TGtagger's local state, version 1. Telegram ids are globally signed.
 CREATE TABLE chats (
     chat_id INTEGER PRIMARY KEY,
     kind TEXT NOT NULL CHECK (kind IN ('private', 'channel')),
