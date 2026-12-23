@@ -1,4 +1,4 @@
-# HyperTAG
+# TGtagger
 
 A small Python service for keeping Telegram channels searchable. It selects hashtags from a vocabulary you control, adds them to new posts, and can update older posts without reposting them. Link summaries are optional.
 
@@ -7,8 +7,8 @@ A small Python service for keeping Telegram channels searchable. It selects hash
 Requirements: Python 3.12 and [uv](https://docs.astral.sh/uv/).
 
 ```bash
-git clone https://github.com/alexgvo/HyperTAG.git
-cd HyperTAG
+git clone https://github.com/alexgvo/TGtagger.git
+cd TGtagger
 uv sync --locked
 cp config.env.example config.env
 ```
@@ -24,8 +24,8 @@ GEMINI_API_KEY=
 Use [BotFather](https://t.me/BotFather) to register a bot. The owner ID is your numeric Telegram user ID, not your username. Get a Gemini key from [AI Studio](https://aistudio.google.com/apikey); choose a project whose billing and quota suit you.
 
 ```bash
-uv run --locked python -m hypertag --check-config
-uv run --locked python -m hypertag
+uv run --locked python -m tgtagger --check-config
+uv run --locked python -m tgtagger
 ```
 
 For browser-assisted YouTube transcript retrieval, install Chromium once with `uv run --locked playwright install --with-deps chromium`.

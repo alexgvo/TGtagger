@@ -1,4 +1,4 @@
-"""HyperTAG command-line entry point."""
+"""TGtagger command-line entry point."""
 
 import argparse
 import asyncio
@@ -60,7 +60,7 @@ async def run(settings: Settings, database_path: Path):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="HyperTAG Python bot")
+    parser = argparse.ArgumentParser(description="TGtagger Python bot")
     parser.add_argument(
         "--check-config",
         action="store_true",

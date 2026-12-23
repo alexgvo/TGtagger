@@ -2,7 +2,7 @@
 
 ## Register the service
 
-Send `/newbot` to [BotFather](https://t.me/BotFather), choose a name and a username, and save the token in your private configuration. Disable joining groups if you do not intend to use them; HyperTAG handles private chats and channels rather than group conversations.
+Send `/newbot` to [BotFather](https://t.me/BotFather), choose a name and a username, and save the token in your private configuration. Disable joining groups if you do not intend to use them; TGtagger handles private chats and channels rather than group conversations.
 
 In the channel's administrator settings, grant the bot permission to post and edit messages. The human administrator must be able to edit posts too. Enable signed messages and author profiles while sending a channel management command, so the bot can identify and verify the actual sender. These settings are unnecessary for ordinary automatic tagging.
 

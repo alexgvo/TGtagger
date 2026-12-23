@@ -4,7 +4,7 @@ import asyncio
 
 from playwright.async_api import async_playwright
 
-from hypertag.content import caption_route
+from tgtagger.content import caption_route
 
 
 async def main():
@@ -14,8 +14,8 @@ async def main():
             context = await browser.new_context(service_workers="block")
             await context.route("**/*", caption_route)
             page = await context.new_page()
-            await page.set_content("<title>HyperTAG Python browser smoke</title>")
-            assert await page.title() == "HyperTAG Python browser smoke"
+            await page.set_content("<title>TGtagger Python browser smoke</title>")
+            assert await page.title() == "TGtagger Python browser smoke"
             # This reserved .invalid hostname must be aborted before any request.
             blocked = await page.evaluate("fetch('https://outside.invalid').then(()=>false,()=>true)")
             assert blocked is True

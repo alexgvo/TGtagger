@@ -19,7 +19,7 @@ from .telegram import TelegramError
 
 log = logging.getLogger(__name__)
 HELP = (
-    "<b>HyperTAG</b>\nSend text, a caption or a link for matching approved tags. "
+    "<b>TGtagger</b>\nSend text, a caption or a link for matching approved tags. "
     "Add the bot as a channel administrator with edit rights, enable author profiles, and use /connect in the channel.\n"
     "/tokens — daily usage\n/channels — connected channels\n/summary — configure summaries\n"
     "/connect, /disconnect, /claim — use in a channel\n"

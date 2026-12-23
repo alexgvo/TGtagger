@@ -17,9 +17,9 @@ from telethon.tl.types import (
     WebPageEmpty,
 )
 
-from hypertag.archive import MTProtoArchive, build_edit
-from hypertag.config import Settings
-from hypertag.storage import Store
+from tgtagger.archive import MTProtoArchive, build_edit
+from tgtagger.config import Settings
+from tgtagger.storage import Store
 
 CHANNEL = -1001234567890
 RAW_CHANNEL = 1234567890

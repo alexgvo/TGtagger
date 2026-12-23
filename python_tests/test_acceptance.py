@@ -9,9 +9,9 @@ from unittest.mock import patch
 
 import httpx
 
-from hypertag.__main__ import run
-from hypertag.config import Settings
-from hypertag.storage import Store
+from tgtagger.__main__ import run
+from tgtagger.config import Settings
+from tgtagger.storage import Store
 
 OWNER = 42
 BOT = 1234

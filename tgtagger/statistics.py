@@ -54,7 +54,7 @@ def render_graph(metrics: dict[str, int], path: Path):
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="900" height="{height}">'
         f'<rect width="900" height="{height}" fill="white"/><g font-family="sans-serif" font-size="17" fill="#15232b">'
-        '<text x="20" y="46" font-size="26">HyperTAG usage statistics</text>' + "".join(rows) + "</g></svg>"
+        '<text x="20" y="46" font-size="26">TGtagger usage statistics</text>' + "".join(rows) + "</g></svg>"
     )
     path.write_bytes(svg_to_bytes(svg_string=svg))
 
@@ -84,7 +84,7 @@ class Statistics:
             for name in METRICS
             if any(row["metric_name"] == name and row["metric_display"] for row in states)
         }
-        caption = f"<b>HyperTAG usage: {period}</b>\n{start.date()} – {end.date()}\n" + "\n".join(
+        caption = f"<b>TGtagger usage: {period}</b>\n{start.date()} – {end.date()}\n" + "\n".join(
             f"{name.replace('_', ' ').capitalize()}: {value}" for name, value in values.items()
         )
         buttons = [[{"text": key, "callback_data": f"/stats {key}"} for key in PERIODS]]

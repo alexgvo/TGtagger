@@ -11,9 +11,9 @@ from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from hypertag.config import ROOT, Settings
-from hypertag.legacy_import import import_legacy
-from hypertag.storage import StorageError, Store
+from tgtagger.config import ROOT, Settings
+from tgtagger.legacy_import import import_legacy
+from tgtagger.storage import StorageError, Store
 
 OWNER = 42
 CHANNEL = -1001234567890
@@ -218,7 +218,7 @@ class LegacyImportTests(unittest.TestCase):
         legacy_fixture(self.source)
         env = {**os.environ, "TELEGRAM_API_KEY": "", "GEMINI_API_KEY": "", "BOT_ADMIN_USER_ID": ""}
         result = subprocess.run(
-            [sys.executable, "-m", "hypertag", "--import-legacy", str(self.source), "--database", str(self.target)],
+            [sys.executable, "-m", "tgtagger", "--import-legacy", str(self.source), "--database", str(self.target)],
             cwd=ROOT,
             env=env,
             capture_output=True,
@@ -231,7 +231,7 @@ class LegacyImportTests(unittest.TestCase):
     def test_cli_refuses_implicit_destination(self):
         legacy_fixture(self.source)
         result = subprocess.run(
-            [sys.executable, "-m", "hypertag", "--import-legacy", str(self.source)],
+            [sys.executable, "-m", "tgtagger", "--import-legacy", str(self.source)],
             cwd=ROOT,
             capture_output=True,
             text=True,

@@ -11,7 +11,7 @@ from .tags import validate_tags
 
 DB_DIRECTORY = ROOT / "db"
 DEFAULT_DATABASE = DB_DIRECTORY / "database.sqlite"
-APPLICATION_ID = 0x48544147  # HTAG; avoids confusing an unrelated SQLite file with this layout.
+APPLICATION_ID = 0x48544147  # Stable persisted SQLite identity; retain it across the project rename.
 SCHEMA_VERSION = 1
 METRICS = (
     "registered_users",
@@ -28,7 +28,7 @@ METRICS = (
 )
 LEGACY_IMPORT_HELP = (
     "Legacy database: stop the bot, make a standalone backup, and run "
-    "python -m hypertag --import-legacy BACKUP --database NEW_DATABASE. "
+    "python -m tgtagger --import-legacy BACKUP --database NEW_DATABASE. "
     "Then start with --database NEW_DATABASE; no in-place conversion is performed."
 )
 USER_VIEW = "chat_id AS user_id, label AS user_name, handle AS user_handle, reachable AS is_active, summaries AS summary_feature, registered_at AS created_at"
@@ -36,7 +36,7 @@ CHANNEL_VIEW = "chat_id AS channel_id, label AS channel_name, handle AS channel_
 
 
 class StorageError(RuntimeError):
-    """The file cannot safely be used as a HyperTAG database."""
+    """The file cannot safely be used as a TGtagger database."""
 
 
 def timestamp(now: datetime) -> str:
@@ -80,7 +80,7 @@ class Store:
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND lower(name)='schemaversion'"
                 ).fetchone()
         except sqlite3.Error as exc:
-            raise StorageError("File is not a readable HyperTAG database; restore a compatible backup.") from exc
+            raise StorageError("File is not a readable TGtagger database; restore a compatible backup.") from exc
         if legacy:
             raise StorageError(LEGACY_IMPORT_HELP)
         raise StorageError("Unsupported database layout/version; restore a compatible backup.")
@@ -118,7 +118,7 @@ class Store:
             if application_id == APPLICATION_ID and version == SCHEMA_VERSION:
                 expected = {"chats", "tag_vocabulary", "request_ledger", "provider_events", "metric_preferences"}
                 if not expected <= tables:
-                    raise StorageError("HyperTAG database layout is incomplete; restore a backup.")
+                    raise StorageError("TGtagger database layout is incomplete; restore a backup.")
                 return
             if tables or application_id or version:
                 if "schemaversion" in tables:
