@@ -1,14 +1,16 @@
 """Owner-only bounded archive previews and native MTProto edits."""
 
 import asyncio
+import ipaddress
 import json
 import logging
 import re
 import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from hashlib import sha256
 from html import escape
+from urllib.parse import urlsplit
 
 from .tags import filter_new_tags, is_owner_private_message, utf16_length
 
@@ -26,6 +28,74 @@ HELP = (
 
 
 @dataclass(frozen=True)
+class WebPreview:
+    url: str
+    webpage_id: int
+    webpage_hash: int
+    force_large: bool
+    force_small: bool
+    manual: bool
+    safe: bool
+
+    def options(self):
+        return self.url, self.force_large, self.force_small
+
+
+def valid_preview_url(value: object) -> bool:
+    if (
+        not isinstance(value, str)
+        or not value
+        or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value)
+        or "\\" in value
+    ):
+        return False
+    try:
+        url = urlsplit(value)
+        if (
+            url.scheme not in ("http", "https")
+            or not url.hostname
+            or url.username is not None
+            or url.password is not None
+            or (url.port is not None and not 1 <= url.port <= 65535)
+            or "%" in url.hostname
+        ):
+            return False
+        try:
+            ipaddress.ip_address(url.hostname)
+            return True
+        except ValueError:
+            host = url.hostname.encode("idna").decode("ascii").rstrip(".")
+            return bool(
+                host
+                and len(host) <= 253
+                and all(
+                    re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label, re.IGNORECASE)
+                    for label in host.split(".")
+                )
+            )
+    except (ValueError, UnicodeError):
+        return False
+
+
+def web_preview(media) -> WebPreview | None:
+    from telethon.tl.types import WebPage
+
+    if not isinstance(media.webpage, WebPage) or media.webpage.attributes or not valid_preview_url(media.webpage.url):
+        return None
+    if media.force_large_media and media.force_small_media:
+        return None
+    return WebPreview(
+        media.webpage.url,
+        media.webpage.id,
+        media.webpage.hash,
+        bool(media.force_large_media),
+        bool(media.force_small_media),
+        bool(media.manual),
+        bool(media.safe),
+    )
+
+
+@dataclass(frozen=True)
 class ArchivePost:
     channel_id: int
     message_id: int
@@ -35,6 +105,7 @@ class ArchivePost:
     reply_markup: object = None
     invert_media: bool = False
     media_identity: str = ""
+    preview: WebPreview | None = None
 
     def fingerprint(self) -> str:
         # MTProto objects implement bytes() for lossless wire representation.
@@ -50,6 +121,7 @@ class ArchivePost:
             native(self.reply_markup),
             self.invert_media,
             self.media_identity,
+            astuple(self.preview) if self.preview else None,
         )
         return sha256(json.dumps(data, ensure_ascii=False).encode()).hexdigest()
 
@@ -61,12 +133,21 @@ class ArchiveEdit:
     entities: tuple
     reply_markup: object
     invert_media: bool
+    preview: WebPreview | None = None
 
 
 def can_tag(post: ArchivePost) -> bool:
     from telethon.tl.types import ReplyInlineMarkup
 
-    if not post.text.strip() or post.kind not in ("text", "caption"):
+    if not post.text.strip() or post.kind not in ("text", "caption", "webpage"):
+        return False
+    if post.kind != "webpage" and post.preview is not None:
+        return False
+    if post.kind == "webpage" and (
+        post.preview is None
+        or not valid_preview_url(post.preview.url)
+        or (post.preview.force_large and post.preview.force_small)
+    ):
         return False
     if post.reply_markup is not None and not isinstance(post.reply_markup, ReplyInlineMarkup):
         return False
@@ -101,30 +182,59 @@ def can_tag(post: ArchivePost) -> bool:
     )
 
 
+def existing_tag_entities(post: ArchivePost) -> list[dict]:
+    from telethon.tl.types import MessageEntityHashtag
+
+    return [
+        {"type": "hashtag", "offset": entity.offset, "length": entity.length}
+        for entity in post.entities
+        if isinstance(entity, MessageEntityHashtag)
+    ]
+
+
+def text_limit(post: ArchivePost) -> int:
+    return 1024 if post.kind == "caption" else 4096
+
+
+def precheck(post: ArchivePost, allowed: list[str]) -> str | None:
+    if not post.text.strip():
+        return "No text or caption"
+    if not can_tag(post):
+        return "Unsupported media, formatting or message type"
+    entities = existing_tag_entities(post)
+    available = [candidate for tag in allowed for candidate in filter_new_tags([tag], [tag], post.text, entities)]
+    if not available:
+        return "All allowed tags already present"
+    if utf16_length(post.text) + 2 + min(map(utf16_length, available)) > text_limit(post):
+        return "Too long to add any allowed tag"
+    return None
+
+
 def build_edit(post: ArchivePost, candidates: list[str], allowed: list[str], limit: int) -> ArchiveEdit | None:
     from telethon.tl.types import MessageEntityHashtag
 
     if not can_tag(post):
         return None
     length = utf16_length(post.text)
-    existing = [
-        {"type": "hashtag", "offset": entity.offset, "length": entity.length}
-        for entity in post.entities
-        if isinstance(entity, MessageEntityHashtag)
-    ]
-    tags = filter_new_tags(candidates, allowed, post.text, existing)[:limit]
+    remaining = text_limit(post) - length - 2
+    tags = []
+    for tag in filter_new_tags(candidates, allowed, post.text, existing_tag_entities(post)):
+        if len(tags) >= limit:
+            break
+        needed = utf16_length(tag) + bool(tags)
+        if needed <= remaining:
+            tags.append(tag)
+            remaining -= needed
     if not tags:
         return None
     text = post.text + "\n\n" + " ".join(tags)
-    if utf16_length(text) > (1024 if post.kind == "caption" else 4096):
-        return None
     offset = length + 2
     new_entities = list(post.entities)
     for tag in tags:
         tag_length = utf16_length(tag)
         new_entities.append(MessageEntityHashtag(offset, tag_length))
         offset += tag_length + 1
-    return ArchiveEdit(text, tags, tuple(new_entities), post.reply_markup, post.invert_media)
+    return ArchiveEdit(text, tags, tuple(new_entities), post.reply_markup, post.invert_media, post.preview)
 
 
 def parse_range(arguments: list[str]) -> tuple[int, list[int]] | None:
@@ -241,6 +351,7 @@ class MTProtoArchive:
             MessageMediaDocument,
             MessageMediaEmpty,
             MessageMediaPhoto,
+            MessageMediaWebPage,
             PeerChannel,
             Photo,
         )
@@ -262,54 +373,73 @@ class MTProtoArchive:
                 or not isinstance(message.peer_id, PeerChannel)
                 or message.peer_id.channel_id != peer.channel_id
                 or message.id not in ids
-                or not message.message
-                or any(
-                    getattr(message, key, None)
-                    for key in (
-                        "grouped_id",
-                        "via_bot_id",
-                        "noforwards",
-                        "from_scheduled",
-                        "video_processing_pending",
-                        "rich_message",
-                        "suggested_post",
-                    )
-                )
             ):
                 continue
             media = message.media
-            if media is None or isinstance(media, MessageMediaEmpty):
-                kind, identity = "text", ""
-            elif isinstance(media, MessageMediaPhoto) and isinstance(media.photo, Photo) and not media.ttl_seconds:
-                kind, identity = "caption", f"photo:{media.photo.id}:{bool(media.spoiler)}"
-            elif (
-                isinstance(media, MessageMediaDocument)
-                and isinstance(media.document, Document)
-                and not media.ttl_seconds
-                and not getattr(media, "round", False)
+            preview = None
+            kind, identity = "unsupported", ""
+            if not any(
+                getattr(message, key, None)
+                for key in (
+                    "grouped_id",
+                    "via_bot_id",
+                    "noforwards",
+                    "from_scheduled",
+                    "video_processing_pending",
+                    "rich_message",
+                    "suggested_post",
+                )
             ):
-                kind, identity = "caption", f"document:{media.document.id}:{bool(media.spoiler)}"
-            else:
-                continue
+                if media is None or isinstance(media, MessageMediaEmpty):
+                    kind, identity = "text", ""
+                elif isinstance(media, MessageMediaPhoto) and isinstance(media.photo, Photo) and not media.ttl_seconds:
+                    kind, identity = "caption", f"photo:{media.photo.id}:{bool(media.spoiler)}"
+                elif (
+                    isinstance(media, MessageMediaDocument)
+                    and isinstance(media.document, Document)
+                    and not media.ttl_seconds
+                    and not getattr(media, "round", False)
+                ):
+                    kind, identity = "caption", f"document:{media.document.id}:{bool(media.spoiler)}"
+                elif isinstance(media, MessageMediaWebPage) and (preview := web_preview(media)) is not None:
+                    kind, identity = "webpage", "webpage"
             identity += f":{message.edit_date}"
             posts.append(
                 ArchivePost(
                     channel_id,
                     message.id,
-                    message.message,
+                    message.message or "",
                     kind,
                     tuple(message.entities or ()),
                     message.reply_markup,
                     bool(getattr(message, "invert_media", False)),
                     identity,
+                    preview,
                 )
             )
         return posts
 
     async def edit_post(self, channel_id: int, message_id: int, edit: ArchiveEdit):
         from telethon.tl.functions.messages import EditMessageRequest
+        from telethon.tl.types import InputMediaWebPage
 
         client, peer = await self._peer(channel_id)
+        preview = edit.preview
+        if preview is not None and (
+            not valid_preview_url(preview.url) or (preview.force_large and preview.force_small)
+        ):
+            raise ValueError("Invalid archive preview")
+        # Telegram must reject the entire edit if the specified preview is unavailable.
+        media = (
+            InputMediaWebPage(
+                preview.url,
+                force_large_media=preview.force_large,
+                force_small_media=preview.force_small,
+                optional=False,
+            )
+            if preview
+            else None
+        )
         await asyncio.wait_for(
             client(
                 EditMessageRequest(
@@ -318,12 +448,29 @@ class MTProtoArchive:
                     message=edit.text,
                     entities=list(edit.entities),
                     reply_markup=edit.reply_markup,
-                    no_webpage=True,
+                    no_webpage=preview is None,
+                    media=media,
                     invert_media=edit.invert_media,
                 )
             ),
             15,
         )
+        if preview is not None:
+            current = next(
+                (post for post in await self.read_posts(channel_id, [message_id]) if post.message_id == message_id),
+                None,
+            )
+            if (
+                current is None
+                or current.preview is None
+                or current.preview.options() != preview.options()
+                or current.preview.safe != preview.safe
+                or current.text != edit.text
+                or current.entities != edit.entities
+                or current.reply_markup != edit.reply_markup
+                or current.invert_media != edit.invert_media
+            ):
+                raise RuntimeError("Archive preview edit could not be verified")
 
 
 @dataclass(frozen=True)
@@ -425,24 +572,36 @@ class ArchiveController:
             for post in await self.reader.read_posts(channel_id, ids)
             if post.channel_id == channel_id
         }
-        entries, failed, exhausted = [], 0, False
+        entries, skipped, failed, exhausted = [], {}, 0, False
         for message_id in ids:
             post = posts.get(message_id)
-            if not post or not can_tag(post):
+            if post is None:
+                skipped[message_id] = "Missing or inaccessible post"
                 continue
-            if not self.store.reserve_archive(channel_id, owner, message_id):
+            if reason := precheck(post, allowlist):
+                skipped[message_id] = reason
+                continue
+            if exhausted or not self.store.reserve_archive(channel_id, owner, message_id):
                 exhausted = True
-                break
+                skipped[message_id] = "Daily channel request limit reached"
+                continue
             candidates = await self.provider.generate_tags(post.text, [], allowlist)
             if candidates is None:
                 failed += 1
+                skipped[message_id] = "AI provider failed"
+                continue
+            tags = filter_new_tags(candidates, allowlist, post.text, existing_tag_entities(post))
+            if not tags:
+                skipped[message_id] = "No relevant new tags"
                 continue
             edit = build_edit(post, candidates, allowlist, self.settings.max_tags_per_post)
             if edit:
                 entries.append(Entry(message_id, post.fingerprint(), edit.tags))
-        total = f"Skipped: {len(ids) - len(entries)}. Provider failures: {failed}."
-        if exhausted:
-            total += "\nDaily channel request limit reached."
+            else:
+                skipped[message_id] = "Selected tags exceed the remaining text limit"
+        total = f"Skipped: {len(skipped)}. Provider failures: {failed}."
+        if skipped:
+            total += "\n" + "\n".join(f"#{message_id}: {reason}" for message_id, reason in skipped.items())
         if not entries:
             await self.telegram.send(owner, "No changes proposed. " + total)
             return
@@ -465,9 +624,11 @@ class ArchiveController:
             return
         self.plan = None
         updated = skipped = failed = 0
+        details = []
         for entry in plan.entries:
             try:
                 if not await self.authorized(plan.channel_id):
+                    details.append(f"#{entry.message_id}: Edit access was lost; stopped")
                     break
                 posts = await self.reader.read_posts(plan.channel_id, [entry.message_id])
                 post = next(
@@ -480,10 +641,12 @@ class ArchiveController:
                 )
                 if not post or post.fingerprint() != entry.fingerprint:
                     skipped += 1
+                    details.append(f"#{entry.message_id}: Post changed or is no longer available")
                     continue
                 edit = build_edit(post, entry.tags, self.store.get_allowed_tags(), self.settings.max_tags_per_post)
                 if not edit or edit.tags != entry.tags:
                     skipped += 1
+                    details.append(f"#{entry.message_id}: Approved tags no longer fit or are unavailable")
                     continue
                 await self.reader.edit_post(plan.channel_id, entry.message_id, edit)
                 updated += 1
@@ -491,9 +654,11 @@ class ArchiveController:
             except Exception as exc:  # noqa: BLE001 - isolate an external operation, without logging its payload
                 log.warning("Archive edit failed (%s)", type(exc).__name__)
                 failed += 1
+                details.append(f"#{entry.message_id}: Edit failed or could not be verified; stopped")
                 break
         remaining = len(plan.entries) - updated - skipped - failed
         await self.telegram.send(
             owner,
-            f"<b>Archive tagging finished.</b>\nUpdated: {updated}. Skipped: {skipped}. Failed or uncertain: {failed}. Not attempted: {remaining}.",
+            f"<b>Archive tagging finished.</b>\nUpdated: {updated}. Skipped: {skipped}. Failed or uncertain: {failed}. Not attempted: {remaining}."
+            + ("\n" + "\n".join(details) if details else ""),
         )

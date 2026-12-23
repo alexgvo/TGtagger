@@ -9,15 +9,21 @@ from telethon.tl.types import (
     ChannelParticipantAdmin,
     ChannelParticipantCreator,
     ChatAdminRights,
+    InlineButtonTypeUrl,
+    InputMediaWebPage,
     InputPeerSelf,
+    KeyboardInlineButton,
+    KeyboardInlineButtonRow,
     Message,
     MessageEntityBold,
     MessageMediaWebPage,
     PeerChannel,
+    ReplyInlineMarkup,
+    WebPage,
     WebPageEmpty,
 )
 
-from tgtagger.archive import MTProtoArchive, build_edit
+from tgtagger.archive import MTProtoArchive, build_edit, can_tag, valid_preview_url
 from tgtagger.config import Settings
 from tgtagger.storage import Store
 
@@ -31,6 +37,7 @@ class FakeMTProto:
     def __init__(self):
         self.requests = []
         self.permissions = True
+        self.reflect_edit = True
         self.raw_messages = [
             Message(
                 id=1,
@@ -67,6 +74,16 @@ class FakeMTProto:
         if isinstance(request, GetMessagesRequest):
             return SimpleNamespace(messages=self.raw_messages)
         if isinstance(request, EditMessageRequest):
+            if self.reflect_edit:
+                target = next(message for message in self.raw_messages if message.id == request.id)
+                target.message = request.message
+                target.entities = request.entities
+                target.reply_markup = request.reply_markup
+                target.invert_media = request.invert_media
+                if isinstance(request.media, InputMediaWebPage):
+                    target.media.force_large_media = request.media.force_large_media
+                    target.media.force_small_media = request.media.force_small_media
+                    target.media.webpage.url = request.media.url
             return SimpleNamespace()
         raise AssertionError("Unexpected RPC")
 
@@ -102,7 +119,7 @@ class ArchiveTransportTests(unittest.IsolatedAsyncioTestCase):
         await self.adapter.authorize(CHANNEL, OWNER)
         self.assertEqual(await self.adapter.read_posts(CHANNEL, [1]), [])
 
-    async def test_web_preview_skipped(self):
+    async def test_incomplete_web_preview_skipped(self):
         self.client.raw_messages = [
             Message(
                 id=1,
@@ -113,7 +130,102 @@ class ArchiveTransportTests(unittest.IsolatedAsyncioTestCase):
             )
         ]
         await self.adapter.authorize(CHANNEL, OWNER)
-        self.assertEqual(await self.adapter.read_posts(CHANNEL, [1]), [])
+        posts = await self.adapter.read_posts(CHANNEL, [1])
+        self.assertFalse(can_tag(posts[0]))
+
+    def set_web_preview(self, url="https://example.test/article", large=True, small=False):
+        markup = ReplyInlineMarkup([KeyboardInlineButtonRow([KeyboardInlineButton("Open", InlineButtonTypeUrl(url))])])
+        self.client.raw_messages = [
+            Message(
+                id=1,
+                peer_id=PeerChannel(RAW_CHANNEL),
+                post=True,
+                message="original",
+                media=MessageMediaWebPage(
+                    WebPage(10, url, "example.test", 20),
+                    force_large_media=large,
+                    force_small_media=small,
+                    manual=True,
+                    safe=True,
+                ),
+                entities=[MessageEntityBold(0, 8)],
+                reply_markup=markup,
+                invert_media=True,
+            )
+        ]
+
+    async def test_explicit_native_webpage_edit_preserves_url_options_entities_and_buttons(self):
+        self.set_web_preview()
+        await self.adapter.authorize(CHANNEL, OWNER)
+        post = (await self.adapter.read_posts(CHANNEL, [1]))[0]
+        edit = build_edit(post, ["AI"], ["AI"], 5)
+        await self.adapter.edit_post(CHANNEL, 1, edit)
+        request = next(request for request in self.client.requests if isinstance(request, EditMessageRequest))
+        self.assertEqual(
+            (
+                request.media,
+                request.no_webpage,
+                request.invert_media,
+                request.message,
+                request.entities[0],
+                request.reply_markup,
+            ),
+            (
+                InputMediaWebPage(
+                    "https://example.test/article", force_large_media=True, force_small_media=False, optional=False
+                ),
+                False,
+                True,
+                "original\n\n#AI",
+                MessageEntityBold(0, 8),
+                post.reply_markup,
+            ),
+        )
+
+    async def test_small_preview_size_is_preserved(self):
+        self.set_web_preview(large=False, small=True)
+        await self.adapter.authorize(CHANNEL, OWNER)
+        post = (await self.adapter.read_posts(CHANNEL, [1]))[0]
+        edit = build_edit(post, ["AI"], ["AI"], 5)
+        await self.adapter.edit_post(CHANNEL, 1, edit)
+        request = next(request for request in self.client.requests if isinstance(request, EditMessageRequest))
+        self.assertTrue(request.media.force_small_media)
+
+    async def test_unverified_webpage_edit_fails_closed(self):
+        self.set_web_preview()
+        await self.adapter.authorize(CHANNEL, OWNER)
+        post = (await self.adapter.read_posts(CHANNEL, [1]))[0]
+        self.client.reflect_edit = False
+        with self.assertRaisesRegex(RuntimeError, "could not be verified"):
+            await self.adapter.edit_post(CHANNEL, 1, build_edit(post, ["AI"], ["AI"], 5))
+
+    async def test_conflicting_preview_size_flags_unsupported(self):
+        self.set_web_preview(large=True, small=True)
+        await self.adapter.authorize(CHANNEL, OWNER)
+        post = (await self.adapter.read_posts(CHANNEL, [1]))[0]
+        self.assertFalse(can_tag(post))
+
+    def test_strict_preview_url_validation(self):
+        for url in (
+            "javascript:alert(1)",
+            "https://",
+            "https://a@b.test/",
+            "http://bad%40host.test/",
+            "https://example.test:99999",
+            "https://example.test/\npath",
+            "https://a..test/",
+            "https://example.test\\@evil.test/",
+            "//example.test",
+        ):
+            with self.subTest(url=url):
+                self.assertFalse(valid_preview_url(url))
+
+    async def test_protected_album_stays_unsupported(self):
+        self.set_web_preview()
+        self.client.raw_messages[0].grouped_id = 123
+        await self.adapter.authorize(CHANNEL, OWNER)
+        post = (await self.adapter.read_posts(CHANNEL, [1]))[0]
+        self.assertFalse(can_tag(post))
 
     async def test_native_edit_only_message_and_entities(self):
         await self.adapter.authorize(CHANNEL, OWNER)
