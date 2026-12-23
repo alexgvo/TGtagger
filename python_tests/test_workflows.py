@@ -1,0 +1,493 @@
+import tempfile
+import unittest
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from telethon.tl.types import MessageEntityBold, MessageEntityHashtag
+
+from hypertag.archive import ArchiveController, ArchivePost, build_edit, parse_range
+from hypertag.bot import Bot
+from hypertag.channel_posts import append_tags
+from hypertag.config import Settings
+from hypertag.content import LinkContent, UnsafeURL, extract_html, extract_urls, validate_public_url, youtube_video_id
+from hypertag.statistics import counts, render_graph
+from hypertag.storage import Store
+
+OWNER = 42
+OTHER = 99
+CHANNEL = -1001234567890
+
+
+class FakeTelegram:
+    def __init__(self):
+        self.sent = []
+        self.edits = []
+        self.answers = []
+        self.can_edit_value = True
+        self.membership = "member"
+
+    async def send(self, chat_id, text, **kwargs):
+        self.sent.append((chat_id, text))
+        return {"message_id": 100}
+
+    async def edit(self, chat_id, message_id, text, **kwargs):
+        self.edits.append((chat_id, message_id, text, kwargs))
+
+    async def delete(self, *_):
+        pass
+
+    async def answer(self, *args, **kwargs):
+        self.answers.append((args, kwargs))
+
+    async def identity(self):
+        return {"id": 123, "username": "HyperTagBot"}
+
+    async def can_edit(self, *_):
+        return self.can_edit_value
+
+    async def member(self, *_):
+        return {"status": self.membership}
+
+
+class FakeProvider:
+    def __init__(self):
+        self.calls = []
+        self.candidates = ["AI", "unsupported"]
+        self.on_generate = None
+
+    async def generate_tags(self, text, links, allowed):
+        self.calls.append(text)
+        if self.on_generate:
+            self.on_generate()
+        return self.candidates
+
+    async def summarize(self, *_):
+        return "Summary #unapproved"
+
+
+class FakeContent:
+    def __init__(self):
+        self.links = []
+
+    async def fetch(self, *_):
+        return self.links
+
+
+class FakeArchive:
+    async def handle(self, *_):
+        pass
+
+
+def private(text, user=OWNER, **kwargs):
+    return {
+        "message": {
+            "chat": {"type": "private", "id": user},
+            "from": {"id": user},
+            "text": text,
+            "message_id": 1,
+            **kwargs,
+        }
+    }
+
+
+def channel(text=None, **kwargs):
+    return {
+        "channel_post": {
+            "chat": {"type": "channel", "id": CHANNEL, "title": "Channel"},
+            "message_id": 1,
+            **({"text": text} if text is not None else {}),
+            **kwargs,
+        }
+    }
+
+
+class WorkflowTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.settings = Settings(admin_id=OWNER)
+        self.store = Store(":memory:", self.settings)
+        self.addCleanup(self.store.close)
+        self.telegram = FakeTelegram()
+        self.provider = FakeProvider()
+        self.content = FakeContent()
+        self.bot = Bot(self.settings, self.store, self.telegram, self.provider, self.content, FakeArchive())
+        self.store.register_user(OWNER)
+        self.store.register_user(OTHER)
+        self.store.register_channel(CHANNEL)
+        self.store.connect_channel(OWNER, CHANNEL)
+        self.store.replace_allowed_tags(["AI"])
+
+    async def test_owner_set_tags(self):
+        await self.bot.dispatch(private("/tags set #Python #DevOps"))
+        self.assertEqual(self.store.get_allowed_tags(), ["#Python", "#DevOps"])
+
+    async def test_addressed_owner_tag_command(self):
+        await self.bot.dispatch(private("/tags@HyperTagBot set #Python"))
+        self.assertEqual(self.store.get_allowed_tags(), ["#Python"])
+
+    async def test_other_bot_address_does_not_mutate(self):
+        await self.bot.dispatch(private("/tags@DifferentBot clear"))
+        self.assertEqual(self.store.get_allowed_tags(), ["#AI"])
+
+    async def test_obsolete_callback_no_mutation(self):
+        await self.bot.dispatch(
+            {
+                "callback_query": {
+                    "id": "1",
+                    "from": {"id": OWNER},
+                    "message": {"chat": {"type": "private", "id": OWNER}, "message_id": 1},
+                    "data": f"/signature {CHANNEL}",
+                }
+            }
+        )
+        self.assertEqual(self.telegram.edits, [])
+
+    async def test_duplicate_delivery_cannot_call_provider_twice(self):
+        await self.bot.dispatch(channel("original"))
+        await self.bot.dispatch(channel("original"))
+        self.assertEqual(len(self.provider.calls), 1)
+
+    async def test_quota_prevents_provider_call(self):
+        for index in range(100, 100 + self.settings.daily_rate_limit):
+            self.store.reserve_channel(CHANNEL, index)
+        await self.bot.dispatch(channel("text"))
+        self.assertEqual(self.provider.calls, [])
+
+    async def test_nonowner_cannot_set_tags(self):
+        await self.bot.dispatch(private("/tags clear", OTHER))
+        self.assertEqual(self.store.get_allowed_tags(), ["#AI"])
+
+    async def test_forwarded_command_cannot_set_tags(self):
+        await self.bot.dispatch(private("/tags clear", forward_origin={"type": "user"}))
+        self.assertEqual(self.store.get_allowed_tags(), ["#AI"])
+
+    async def test_channel_tag_command_cannot_set_tags(self):
+        await self.bot.dispatch(channel("/tags clear"))
+        self.assertEqual(self.store.get_allowed_tags(), ["#AI"])
+
+    async def test_empty_allowlist_avoids_provider(self):
+        self.store.replace_allowed_tags([])
+        await self.bot.dispatch(private("text"))
+        self.assertEqual(self.provider.calls, [])
+
+    async def test_private_flow_filters_provider(self):
+        await self.bot.dispatch(private("text"))
+        self.assertTrue(self.telegram.sent[-1][1].startswith("#AI\n"))
+
+    async def test_private_summary_never_creates_tag(self):
+        self.content.links = [LinkContent("a" * 100, True, "article")]
+        await self.bot.dispatch(private("text"))
+        self.assertNotIn("#unapproved", self.telegram.sent[-1][1])
+
+    async def test_channel_flow_updates_existing_post_only(self):
+        await self.bot.dispatch(channel("original #manual"))
+        self.assertEqual(self.telegram.edits[0][:3], (CHANNEL, 1, "original #manual\n\n#AI"))
+
+    async def test_channel_caption(self):
+        await self.bot.dispatch(channel(caption="original"))
+        self.assertTrue(self.telegram.edits[0][3]["caption"])
+
+    async def test_channel_entity_and_keyboard_preserved(self):
+        entities = [{"type": "bold", "offset": 0, "length": 8}]
+        markup = {"inline_keyboard": [[{"text": "link", "url": "https://example.com"}]]}
+        await self.bot.dispatch(channel("original", entities=entities, reply_markup=markup))
+        kwargs = self.telegram.edits[0][3]
+        self.assertEqual((kwargs["entities"][0], kwargs["reply_markup"]), (entities[0], markup))
+
+    async def test_channel_manual_case_duplicate(self):
+        await self.bot.dispatch(channel("original #ai"))
+        self.assertEqual(self.telegram.edits, [])
+
+    async def test_channel_rechecks_allowlist_before_edit(self):
+        self.provider.on_generate = lambda: self.store.replace_allowed_tags(["Python"])
+        await self.bot.dispatch(channel("original"))
+        self.assertEqual(self.telegram.edits, [])
+
+    async def test_no_channel_edit_after_disconnect(self):
+        self.provider.on_generate = lambda: self.store.disconnect_channel(OWNER, CHANNEL)
+        await self.bot.dispatch(channel("original"))
+        self.assertEqual(self.telegram.edits, [])
+
+    async def test_link_only_unavailable_refunds(self):
+        await self.bot.dispatch(private("https://example.com"))
+        self.assertEqual(self.store.usage(OWNER), 0)
+
+    async def test_provider_failure_consumes_usage(self):
+        self.provider.candidates = None
+        await self.bot.dispatch(private("text"))
+        self.assertEqual(self.store.usage(OWNER), 1)
+
+    async def test_sponsor_blocks_provider(self):
+        self.bot.settings = replace(
+            self.settings,
+            sponsor_enabled=True,
+            sponsor_channel_id="@sponsor",
+            sponsor_channel_link="https://t.me/sponsor",
+        )
+        self.telegram.membership = "left"
+        await self.bot.dispatch(private("text"))
+        self.assertEqual(self.provider.calls, [])
+
+    async def test_unauthorized_summary_callback(self):
+        await self.bot.dispatch(
+            {
+                "callback_query": {
+                    "id": "1",
+                    "from": {"id": OTHER},
+                    "message": {"chat": {"type": "private", "id": OTHER}, "message_id": 1},
+                    "data": f"/summary {CHANNEL}",
+                }
+            }
+        )
+        self.assertFalse(self.store.channel(CHANNEL)["summary_feature"])
+
+    async def test_summary_callback_updates_own_channel(self):
+        await self.bot.dispatch(
+            {
+                "callback_query": {
+                    "id": "1",
+                    "from": {"id": OWNER},
+                    "message": {"chat": {"type": "private", "id": OWNER}, "message_id": 1},
+                    "data": f"/summary {CHANNEL}",
+                }
+            }
+        )
+        self.assertTrue(self.store.channel(CHANNEL)["summary_feature"])
+
+    async def test_forged_connect_is_ignored(self):
+        self.store.disconnect_channel(OWNER, CHANNEL)
+        self.telegram.can_edit_value = False
+        await self.bot.dispatch(channel("/connect", **{"from": {"id": OTHER}}))
+        self.assertIsNone(self.store.channel_owner(CHANNEL))
+
+    async def test_valid_connect(self):
+        self.store.disconnect_channel(OWNER, CHANNEL)
+        await self.bot.dispatch(channel("/connect", **{"from": {"id": OWNER}}))
+        self.assertEqual(self.store.channel_owner(CHANNEL), OWNER)
+
+    async def test_nonowner_broadcast_denied(self):
+        await self.bot.dispatch(private("/broadcast Hello", OTHER))
+        self.assertFalse(any(chat == OWNER for chat, text in self.telegram.sent))
+
+
+class ContentTests(unittest.TestCase):
+    def test_extract_html_fallback(self):
+        result = extract_html("<html><script>hidden</script><main>Useful content</main></html>", 1000)
+        self.assertEqual(result.content, "Useful content")
+
+    def test_extract_html_readable(self):
+        article = (
+            "<article><h1>Title</h1>"
+            + "<p>This is a complete sentence for readability extraction. " * 30
+            + "</article>"
+        )
+        self.assertTrue(extract_html(article, 3000).summarizable)
+
+    def test_content_length_bound(self):
+        self.assertEqual(len(extract_html("<main>" + "x" * 300 + "</main>", 10).content), 10)
+
+    def test_utf16_link_entity(self):
+        self.assertEqual(
+            extract_urls("😀 https://example.com", [{"type": "url", "offset": 3, "length": 19}], 2),
+            ["https://example.com"],
+        )
+
+    def test_public_url_rejects_local(self):
+        with self.assertRaises(UnsafeURL):
+            validate_public_url("http://127.0.0.1/")
+
+    def test_public_url_rejects_credentials(self):
+        with self.assertRaises(UnsafeURL):
+            validate_public_url("https://someone:password@example.com/")
+
+    def test_youtube_id(self):
+        self.assertEqual(youtube_video_id("https://youtu.be/dQw4w9WgXcQ"), "dQw4w9WgXcQ")
+
+    def test_fake_youtube_host(self):
+        self.assertIsNone(youtube_video_id("https://youtube.com.evil.example/watch?v=dQw4w9WgXcQ"))
+
+    def test_append_tags_utf16_offsets(self):
+        result = append_tags(
+            {"text": "😀 hi", "entities": [{"type": "bold", "offset": 3, "length": 2}]}, ["AI"], ["#AI"], 5
+        )
+        self.assertEqual(result["entities"][-1], {"type": "hashtag", "offset": 7, "length": 3})
+
+    def test_caption_limit(self):
+        self.assertIsNone(append_tags({"caption": "x" * 1024}, ["AI"], ["#AI"], 5))
+
+
+class FakeReader:
+    def __init__(self):
+        self.post = ArchivePost(CHANNEL, 1, "😀 original", "text", (MessageEntityBold(3, 8),))
+        self.edits = []
+        self.read_count = 0
+
+    async def authorize(self, *_):
+        return self.can_edit()
+
+    async def read_posts(self, *_):
+        self.read_count += 1
+        return [self.post]
+
+    async def edit_post(self, channel_id, message_id, edit):
+        self.edits.append(edit)
+
+
+class ArchiveTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.settings = Settings(admin_id=OWNER, archive_api_id=1, archive_api_hash="dummy")
+        self.store = Store(":memory:", self.settings)
+        self.addCleanup(self.store.close)
+        self.store.register_user(OWNER)
+        self.store.register_channel(CHANNEL)
+        self.store.connect_channel(OWNER, CHANNEL)
+        self.store.replace_allowed_tags(["AI"])
+        self.telegram = FakeTelegram()
+        self.provider = FakeProvider()
+        self.reader = FakeReader()
+        self.reader.can_edit = lambda: self.telegram.can_edit_value
+        self.now = 0
+
+        async def pause(_):
+            pass
+
+        self.controller = ArchiveController(
+            self.settings, self.store, self.telegram, self.provider, self.reader, clock=lambda: self.now, pause=pause
+        )
+
+    async def preview(self):
+        await self.controller.handle(private(f"/archive preview {CHANNEL} 1 1")["message"])
+
+    async def apply(self):
+        token = self.controller.plan.token
+        await self.controller.handle(private(f"/archive apply {token}")["message"])
+
+    async def test_preview_not_editing(self):
+        await self.preview()
+        self.assertEqual(self.reader.edits, [])
+
+    async def test_apply_preserves_native_entity(self):
+        await self.preview()
+        await self.apply()
+        self.assertEqual(self.reader.edits[0].entities[0], MessageEntityBold(3, 8))
+
+    async def test_apply_adds_native_utf16_tag(self):
+        await self.preview()
+        await self.apply()
+        self.assertEqual(self.reader.edits[0].entities[1], MessageEntityHashtag(13, 3))
+
+    async def test_no_edit_if_post_changed(self):
+        await self.preview()
+        self.reader.post = replace(self.reader.post, text="changed")
+        await self.apply()
+        self.assertEqual(self.reader.edits, [])
+
+    async def test_no_edit_if_allowlist_changed(self):
+        await self.preview()
+        self.store.replace_allowed_tags(["Python"])
+        await self.apply()
+        self.assertEqual(self.reader.edits, [])
+
+    async def test_no_edit_if_permissions_change(self):
+        await self.preview()
+        self.telegram.can_edit_value = False
+        await self.apply()
+        self.assertEqual(self.reader.edits, [])
+
+    async def test_expired_preview(self):
+        await self.preview()
+        self.now = 601
+        await self.apply()
+        self.assertEqual(self.reader.edits, [])
+
+    async def test_cancelled_preview(self):
+        await self.preview()
+        token = self.controller.plan.token
+        await self.controller.handle(private(f"/archive cancel {token}")["message"])
+        await self.controller.handle(private(f"/archive apply {token}")["message"])
+        self.assertEqual(self.reader.edits, [])
+
+    async def test_nonowner_no_read(self):
+        await self.controller.handle(private(f"/archive preview {CHANNEL} 1 1", OTHER)["message"])
+        self.assertEqual(self.reader.read_count, 0)
+
+    async def test_archive_quota_not_double_charged(self):
+        await self.preview()
+        await self.apply()
+        self.assertEqual(self.store.usage(CHANNEL, channel=True), 1)
+
+    def test_range_excessive(self):
+        self.assertIsNone(parse_range(["preview", str(CHANNEL), "1", "11"]))
+
+    def test_caption_supported(self):
+        post = ArchivePost(CHANNEL, 1, "caption", "caption", ())
+        self.assertEqual(build_edit(post, ["AI"], ["AI"], 5).text, "caption\n\n#AI")
+
+
+class StatisticsTests(unittest.TestCase):
+    def test_actual_png_graph(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "stats.png"
+            render_graph({"registered_users": 2}, path)
+            self.assertTrue(path.read_bytes().startswith(b"\x89PNG"))
+
+    def test_counts_existing_db(self):
+        with Store(":memory:") as store:
+            store.register_user(OWNER)
+            store.reserve_user(OWNER, 1)
+            now = datetime.now(UTC)
+            self.assertEqual(counts(store, now - timedelta(days=1), now + timedelta(days=1))["chat_requests"], 1)
+
+
+class PollTests(unittest.IsolatedAsyncioTestCase):
+    async def test_actual_dispatch_advances_offset_after_update(self):
+        import asyncio
+
+        from hypertag.__main__ import poll
+
+        offsets = []
+        seen = []
+
+        class FakePolling:
+            async def updates(self, offset):
+                offsets.append(offset)
+                if offset is not None:
+                    raise asyncio.CancelledError
+                return [{"update_id": 8, "message": {"text": "fixture"}}]
+
+        class FakeBot:
+            async def dispatch(self, update):
+                seen.append(update["update_id"])
+
+        with self.assertRaises(asyncio.CancelledError):
+            await poll(FakePolling(), FakeBot())
+        self.assertEqual((offsets, seen), ([None, 9], [8]))
+
+
+class StatsCallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_old_stats_callback_date_range(self):
+        from unittest.mock import AsyncMock
+
+        from hypertag.statistics import Statistics
+
+        with Store(":memory:") as store:
+            stats = Statistics(store, FakeTelegram())
+            stats.show = AsyncMock()
+            await stats.callback(OWNER, "/stats monthly 2026-02-01T00:00:00.000Z 2026-02-28T23:59:59.999Z")
+            stats.show.assert_awaited_once_with(
+                OWNER, "monthly", datetime(2026, 2, 1, tzinfo=UTC), datetime(2026, 3, 1, tzinfo=UTC)
+            )
+
+    def test_calendar_month_boundary(self):
+        from hypertag.statistics import next_period
+
+        self.assertEqual(next_period("monthly", datetime(2026, 2, 1, tzinfo=UTC)), datetime(2026, 3, 1, tzinfo=UTC))
+
+    def test_active_users_include_channel_activity(self):
+        with Store(":memory:") as store:
+            store.register_user(OWNER)
+            store.register_channel(CHANNEL)
+            store.connect_channel(OWNER, CHANNEL)
+            store.reserve_channel(CHANNEL, 1)
+            now = datetime.now(UTC)
+            self.assertEqual(counts(store, now - timedelta(days=1), now + timedelta(days=1))["active_users"], 1)

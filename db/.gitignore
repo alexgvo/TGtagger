@@ -1,0 +1,5 @@
+# SQLite runtime files and backups
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
