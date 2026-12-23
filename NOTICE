@@ -1,0 +1,17 @@
+TGtagger
+Copyright 2026 Alexander Gvozdev / IRON.DEV (project modifications)
+
+TGtagger is distributed under the Apache License, Version 2.0 for the
+current project contributions to the extent that the contributors hold
+rights to license them. Attribution notices must be retained as required
+by Section 4 of that license.
+
+This project originated as a fork of HyperTAG:
+https://github.com/Mostafa-Abbasi/HyperTAG
+Copyright 2024 Mostafa Abbasi
+
+The prior MIT license and copyright notices are retained, unchanged, in
+LICENSES/MIT.txt. The upstream material and previously MIT-licensed
+versions continue to be available under their applicable original terms;
+this license change does not retroactively revoke rights already granted.
+Third-party dependencies have their respective licenses.
