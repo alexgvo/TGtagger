@@ -1,9 +1,12 @@
 [project]
 name = "tgtagger"
 version = "1.1.0"
-description = "Telegram tagging and optional summaries from an owner-managed vocabulary"
+description = "Self-hosted AI hashtag generator for Telegram channel posts, text messages, captions and archive tagging"
+readme = "README.md"
+keywords = ["telegram", "telegram-bot", "channel", "hashtags", "auto-tagging", "post-tagging", "text-analysis", "summarization", "python"]
 requires-python = ">=3.12,<3.15"
-license = "MIT"
+license = "Apache-2.0 AND MIT"
+license-files = ["LICENSE", "LICENSES/MIT.txt", "NOTICE"]
 dependencies = [
   "aiohttp>=3.13,<4",
   "beautifulsoup4>=4.13,<5",
