@@ -5,6 +5,7 @@ import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from .i18n import tr
 from .storage import METRICS
 
 PERIODS = ("daily", "weekly", "monthly", "yearly", "allTime")
@@ -45,7 +46,7 @@ def render_graph(metrics: dict[str, int], path: Path):
     for index, (name, value) in enumerate(metrics.items()):
         y = 90 + index * 36
         rows.append(
-            f'<text x="20" y="{y + 17}">{escape(name.replace("_", " "))}</text>'
+            f'<text x="20" y="{y + 17}">{escape(tr(name.replace("_", " ")))}</text>'
             f'<rect x="260" y="{y}" width="500" height="22" rx="4" fill="#e7edf0"/>'
             f'<rect x="260" y="{y}" width="{value / scale * 500:.2f}" height="22" rx="4" fill="#167a85"/>'
             f'<text x="780" y="{y + 17}">{value}</text>'
@@ -54,7 +55,9 @@ def render_graph(metrics: dict[str, int], path: Path):
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="900" height="{height}">'
         f'<rect width="900" height="{height}" fill="white"/><g font-family="sans-serif" font-size="17" fill="#15232b">'
-        '<text x="20" y="46" font-size="26">TGtagger usage statistics</text>' + "".join(rows) + "</g></svg>"
+        f'<text x="20" y="46" font-size="26">{escape(tr("TGtagger usage statistics"))}</text>'
+        + "".join(rows)
+        + "</g></svg>"
     )
     path.write_bytes(svg_to_bytes(svg_string=svg))
 
@@ -84,10 +87,12 @@ class Statistics:
             for name in METRICS
             if any(row["metric_name"] == name and row["metric_display"] for row in states)
         }
-        caption = f"<b>TGtagger usage: {period}</b>\n{start.date()} – {end.date()}\n" + "\n".join(
-            f"{name.replace('_', ' ').capitalize()}: {value}" for name, value in values.items()
+        caption = (
+            tr("<b>TGtagger usage: {period}</b>\n").format(period=tr(period))
+            + f"{start.date()} – {end.date()}\n"
+            + "\n".join(f"{tr(name.replace('_', ' ')).capitalize()}: {value}" for name, value in values.items())
         )
-        buttons = [[{"text": key, "callback_data": f"/stats {key}"} for key in PERIODS]]
+        buttons = [[{"text": tr(key), "callback_data": f"/stats {key}"} for key in PERIODS]]
         if period != "allTime":
             prev, nxt = (
                 int(period_start(period, start - timedelta(days=1)).timestamp()),
@@ -95,15 +100,15 @@ class Statistics:
             )
             buttons.append(
                 [
-                    {"text": "← Previous", "callback_data": f"/stats {period} {prev}"},
-                    {"text": "Next →", "callback_data": f"/stats {period} {nxt}"},
+                    {"text": tr("← Previous"), "callback_data": f"/stats {period} {prev}"},
+                    {"text": tr("Next →"), "callback_data": f"/stats {period} {nxt}"},
                 ]
             )
         buttons.extend(
             [
                 [
                     {
-                        "text": ("✓ " if row["metric_display"] else "○ ") + row["metric_name"].replace("_", " "),
+                        "text": ("✓ " if row["metric_display"] else "○ ") + tr(row["metric_name"].replace("_", " ")),
                         "callback_data": f"/toggle {row['metric_id']} /stats {period} {int(start.timestamp())} {int(end.timestamp())}",
                     }
                 ]
@@ -144,4 +149,4 @@ class Statistics:
                 end = end.replace(microsecond=0) + timedelta(seconds=1)
             await self.show(owner, period, start, end)
         except (ValueError, OverflowError, OSError):
-            await self.telegram.send(owner, "Invalid statistics period.")
+            await self.telegram.send(owner, tr("Invalid statistics period."))

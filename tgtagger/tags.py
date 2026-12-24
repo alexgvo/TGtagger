@@ -5,6 +5,8 @@ import unicodedata
 from collections.abc import Mapping
 from typing import Any
 
+from .i18n import tr
+
 MAX_ALLOWED_TAGS = 100
 MAX_TAG_LENGTH = 30
 MAX_SELECTED_TAGS = 15
@@ -48,15 +50,17 @@ def _key(tag: str) -> str:
 
 def validate_tags(values: object) -> list[str]:
     if not isinstance(values, list):
-        raise TagValidationError("Provide a list of hashtags.")
+        raise TagValidationError(tr("Provide a list of hashtags."))
     if len(values) > MAX_ALLOWED_TAGS:
-        raise TagValidationError(f"At most {MAX_ALLOWED_TAGS} hashtags are allowed.")
+        raise TagValidationError(tr("At most {limit} hashtags are allowed.").format(limit=MAX_ALLOWED_TAGS))
     unique: dict[str, str] = {}
     for value in values:
         tag = _normalize_tag(value)
         if not tag:
             raise TagValidationError(
-                f"Each hashtag must include a letter, contain only letters, numbers or underscores, and be at most {MAX_TAG_LENGTH} characters including #."
+                tr(
+                    "Each hashtag must include a letter, contain only letters, numbers or underscores, and be at most {limit} characters including #."
+                ).format(limit=MAX_TAG_LENGTH)
             )
         unique.setdefault(_key(tag), tag)
     return list(unique.values())
@@ -65,7 +69,7 @@ def validate_tags(values: object) -> list[str]:
 def parse_tags(text: str) -> list[str]:
     values = [value for value in re.split(r"[\s,]+", text.strip()) if value]
     if not values:
-        raise TagValidationError("Provide at least one hashtag, or use /tags clear.")
+        raise TagValidationError(tr("Provide at least one hashtag, or use /tags clear."))
     return validate_tags(values)
 
 

@@ -26,3 +26,7 @@ The owner also has `/stats`, `/reachability` and `/broadcast`. Broadcasting send
 ## How edits work
 
 New text posts and supported media captions receive new, permitted tags, without copying the post or changing its existing tags. The bot retains valid existing formatting and inline keyboards. Posts that cannot be safely edited remain unchanged. You can also send text to the bot privately to get a suggested list of tags. A connection is not a request to modify channel history: old posts are handled only by [archive preview and apply](archive.md).
+
+## Interface language
+
+The bot supports English and Russian. On the first interaction, the Telegram user's language code determines the default; unrecognized languages use English. Choose **Language** in the main menu (or use `/language`) to change it. The choice is saved per user in SQLite and is used for automatic channel notices to that owner. The language selector is also available on the subscription screen and does not bypass membership requirements. Command names, callback tokens, hashtags and original post content remain unchanged.

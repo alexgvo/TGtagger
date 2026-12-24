@@ -1,4 +1,4 @@
--- TGtagger's local state, version 1. Telegram ids are globally signed.
+-- TGtagger's local state, version 2. Telegram ids are globally signed.
 CREATE TABLE chats (
     chat_id INTEGER PRIMARY KEY,
     kind TEXT NOT NULL CHECK (kind IN ('private', 'channel')),
@@ -14,6 +14,11 @@ CREATE TABLE chats (
     CHECK ((owner_id IS NULL) = (connected_at IS NULL))
 ) STRICT;
 CREATE INDEX chats_owner ON chats(owner_id) WHERE owner_id IS NOT NULL;
+
+CREATE TABLE user_languages (
+    user_id INTEGER PRIMARY KEY REFERENCES chats(chat_id),
+    language TEXT NOT NULL CHECK (language IN ('en','ru'))
+) STRICT;
 
 CREATE TABLE tag_vocabulary (
     position INTEGER PRIMARY KEY CHECK (position >= 0 AND position < 100),

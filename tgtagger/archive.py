@@ -13,6 +13,7 @@ from html import escape
 from urllib.parse import urlsplit
 
 from . import menu
+from .i18n import tr
 from .tags import filter_new_tags, is_owner_private_message, utf16_length
 
 log = logging.getLogger(__name__)
@@ -199,15 +200,15 @@ def text_limit(post: ArchivePost) -> int:
 
 def precheck(post: ArchivePost, allowed: list[str]) -> str | None:
     if not post.text.strip():
-        return "No text or caption"
+        return tr("No text or caption")
     if not can_tag(post):
-        return "Unsupported media, formatting or message type"
+        return tr("Unsupported media, formatting or message type")
     entities = existing_tag_entities(post)
     available = [candidate for tag in allowed for candidate in filter_new_tags([tag], [tag], post.text, entities)]
     if not available:
-        return "All allowed tags already present"
+        return tr("All allowed tags already present")
     if utf16_length(post.text) + 2 + min(map(utf16_length, available)) > text_limit(post):
-        return "Too long to add any allowed tag"
+        return tr("Too long to add any allowed tag")
     return None
 
 
@@ -516,11 +517,11 @@ class ArchiveController:
             return
         if not self.settings.archive_enabled:
             await self.telegram.send(
-                owner, "Archive tagging is disabled. Configure TELEGRAM_MT_API_ID and TELEGRAM_MT_API_HASH first."
+                owner, tr("Archive tagging is disabled. Configure TELEGRAM_MT_API_ID and TELEGRAM_MT_API_HASH first.")
             )
             return
         if self.lock.locked():
-            await self.telegram.send(owner, "An archive operation is already in progress.")
+            await self.telegram.send(owner, tr("An archive operation is already in progress."))
             return
         async with self.lock:
             args = message["text"].split()[1:]
@@ -534,41 +535,45 @@ class ArchiveController:
                         self.plan = None
                         await self.telegram.send(
                             owner,
-                            "Preview cancelled. No channel posts changed.",
-                            reply_markup=menu.keyboard([menu.button("↩ Archive", "menu:archive")], menu.back()),
+                            tr("Preview cancelled. No channel posts changed."),
+                            reply_markup=menu.keyboard([menu.button(tr("↩ Archive"), "menu:archive")], menu.back()),
                         )
                     else:
-                        await self.telegram.send(owner, "No matching active preview.")
+                        await self.telegram.send(owner, tr("No matching active preview."))
                 else:
                     channels = "\n".join(
                         f"{escape(row['channel_name'][:80])}: <code>{row['channel_id']}</code>"
                         for row in self.store.user_channels(owner)[:20]
                         if row["is_active"]
                     )
-                    await self.telegram.send(owner, HELP + "\n\n<b>Connected channels:</b>\n" + (channels or "None"))
+                    await self.telegram.send(
+                        owner, tr(HELP) + tr("\n\n<b>Connected channels:</b>\n") + (channels or tr("None"))
+                    )
             except Exception as exc:  # noqa: BLE001 - isolate an external operation, without logging its payload
                 self.plan = None
                 log.warning("Archive operation failed (%s)", type(exc).__name__)
                 await self.telegram.send(
                     owner,
-                    "Archive operation failed. Confirm bot/channel access and edit rights. No further posts were edited; create a new preview.",
+                    tr(
+                        "Archive operation failed. Confirm bot/channel access and edit rights. No further posts were edited; create a new preview."
+                    ),
                 )
 
     async def preview(self, selected):
         owner = self.settings.admin_id
         if selected is None:
-            await self.telegram.send(owner, "Select a channel and up to 10 consecutive message IDs.\n" + HELP)
+            await self.telegram.send(owner, tr("Select a channel and up to 10 consecutive message IDs.\n") + tr(HELP))
             return
         channel_id, ids = selected
         if self.clock() - self.last_preview < PREVIEW_COOLDOWN:
-            await self.telegram.send(owner, "Please wait one minute between previews.")
+            await self.telegram.send(owner, tr("Please wait one minute between previews."))
             return
         if not await self.authorized(channel_id):
-            await self.telegram.send(owner, "Access denied; bot and owner need edit rights in a connected channel.")
+            await self.telegram.send(owner, tr("Access denied; bot and owner need edit rights in a connected channel."))
             return
         allowlist = self.store.get_allowed_tags()
         if not allowlist or not self.settings.max_tags_per_post:
-            await self.telegram.send(owner, "Tagging is disabled. Configure /tags first.")
+            await self.telegram.send(owner, tr("Tagging is disabled. Configure /tags first."))
             return
         self.plan = None
         self.last_preview = self.clock()
@@ -581,37 +586,37 @@ class ArchiveController:
         for message_id in ids:
             post = posts.get(message_id)
             if post is None:
-                skipped[message_id] = "Missing or inaccessible post"
+                skipped[message_id] = tr("Missing or inaccessible post")
                 continue
             if reason := precheck(post, allowlist):
                 skipped[message_id] = reason
                 continue
             if exhausted or not self.store.reserve_archive(channel_id, owner, message_id):
                 exhausted = True
-                skipped[message_id] = "Daily channel request limit reached"
+                skipped[message_id] = tr("Daily channel request limit reached")
                 continue
             candidates = await self.provider.generate_tags(post.text, [], allowlist)
             if candidates is None:
                 failed += 1
-                skipped[message_id] = "AI provider failed"
+                skipped[message_id] = tr("AI provider failed")
                 continue
             tags = filter_new_tags(candidates, allowlist, post.text, existing_tag_entities(post))
             if not tags:
-                skipped[message_id] = "No relevant new tags"
+                skipped[message_id] = tr("No relevant new tags")
                 continue
             edit = build_edit(post, candidates, allowlist, self.settings.max_tags_per_post)
             if edit:
                 entries.append(Entry(message_id, post.fingerprint(), edit.tags))
             else:
-                skipped[message_id] = "Selected tags exceed the remaining text limit"
-        total = f"Skipped: {len(skipped)}. Provider failures: {failed}."
+                skipped[message_id] = tr("Selected tags exceed the remaining text limit")
+        total = tr("Skipped: {count}. Provider failures: {failed}.").format(count=len(skipped), failed=failed)
         if skipped:
             total += "\n" + "\n".join(f"#{message_id}: {reason}" for message_id, reason in skipped.items())
         if not entries:
             await self.telegram.send(
                 owner,
-                "No changes proposed. " + total,
-                reply_markup=menu.keyboard([menu.button("↩ Archive", "menu:archive")], menu.back()),
+                tr("No changes proposed. ") + total,
+                reply_markup=menu.keyboard([menu.button(tr("↩ Archive"), "menu:archive")], menu.back()),
             )
             return
         self.plan = Plan(secrets.token_hex(8), channel_id, self.clock() + PLAN_LIFETIME, entries)
@@ -621,12 +626,14 @@ class ArchiveController:
         )
         await self.telegram.send(
             owner,
-            f"<b>Preview only — no channel posts changed.</b>\n{lines}\n{total}\nApply: <code>/archive apply {self.plan.token}</code>\nCancel: <code>/archive cancel {self.plan.token}</code>",
+            tr(
+                "<b>Preview only — no channel posts changed.</b>\n{lines}\n{total}\nApply: <code>/archive apply {token}</code>\nCancel: <code>/archive cancel {token}</code>"
+            ).format(lines=lines, total=total, token=self.plan.token),
             link_preview_options={"is_disabled": True},
             reply_markup=menu.keyboard(
                 [
-                    menu.button("✅ Apply tags", f"archive:apply:{self.plan.token}"),
-                    menu.button("✖ Cancel", f"archive:cancel:{self.plan.token}"),
+                    menu.button(tr("✅ Apply tags"), f"archive:apply:{self.plan.token}"),
+                    menu.button(tr("✖ Cancel"), f"archive:cancel:{self.plan.token}"),
                 ],
                 menu.back(),
             ),
@@ -636,7 +643,7 @@ class ArchiveController:
         owner = self.settings.admin_id
         plan = self.plan
         if not plan or self.clock() >= plan.expires or not secrets.compare_digest(token, plan.token):
-            await self.telegram.send(owner, "No matching active preview. Create a new preview.")
+            await self.telegram.send(owner, tr("No matching active preview. Create a new preview."))
             return
         self.plan = None
         updated = skipped = failed = 0
@@ -644,7 +651,7 @@ class ArchiveController:
         for entry in plan.entries:
             try:
                 if not await self.authorized(plan.channel_id):
-                    details.append(f"#{entry.message_id}: Edit access was lost; stopped")
+                    details.append(f"#{entry.message_id}" + tr(": Edit access was lost; stopped"))
                     break
                 posts = await self.reader.read_posts(plan.channel_id, [entry.message_id])
                 post = next(
@@ -657,12 +664,12 @@ class ArchiveController:
                 )
                 if not post or post.fingerprint() != entry.fingerprint:
                     skipped += 1
-                    details.append(f"#{entry.message_id}: Post changed or is no longer available")
+                    details.append(f"#{entry.message_id}" + tr(": Post changed or is no longer available"))
                     continue
                 edit = build_edit(post, entry.tags, self.store.get_allowed_tags(), self.settings.max_tags_per_post)
                 if not edit or edit.tags != entry.tags:
                     skipped += 1
-                    details.append(f"#{entry.message_id}: Approved tags no longer fit or are unavailable")
+                    details.append(f"#{entry.message_id}" + tr(": Approved tags no longer fit or are unavailable"))
                     continue
                 await self.reader.edit_post(plan.channel_id, entry.message_id, edit)
                 updated += 1
@@ -670,12 +677,14 @@ class ArchiveController:
             except Exception as exc:  # noqa: BLE001 - isolate an external operation, without logging its payload
                 log.warning("Archive edit failed (%s)", type(exc).__name__)
                 failed += 1
-                details.append(f"#{entry.message_id}: Edit failed or could not be verified; stopped")
+                details.append(f"#{entry.message_id}" + tr(": Edit failed or could not be verified; stopped"))
                 break
         remaining = len(plan.entries) - updated - skipped - failed
         await self.telegram.send(
             owner,
-            f"<b>Archive tagging finished.</b>\nUpdated: {updated}. Skipped: {skipped}. Failed or uncertain: {failed}. Not attempted: {remaining}."
+            tr(
+                "<b>Archive tagging finished.</b>\nUpdated: {updated}. Skipped: {skipped}. Failed or uncertain: {failed}. Not attempted: {remaining}."
+            ).format(updated=updated, skipped=skipped, failed=failed, remaining=remaining)
             + ("\n" + "\n".join(details) if details else ""),
-            reply_markup=menu.keyboard([menu.button("↩ Archive", "menu:archive")], menu.back()),
+            reply_markup=menu.keyboard([menu.button(tr("↩ Archive"), "menu:archive")], menu.back()),
         )

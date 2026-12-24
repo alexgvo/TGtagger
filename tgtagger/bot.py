@@ -10,6 +10,7 @@ from . import menu
 from .archive import parse_range
 from .channel_posts import append_tags
 from .content import extract_urls
+from .i18n import LANGUAGE, SUPPORTED, from_telegram, tr
 from .tags import (
     TagValidationError,
     filter_tags,
@@ -36,9 +37,25 @@ class Bot:
         self._updates = asyncio.Semaphore(8)
         self.owner_prompt = None
 
+    def _update_language(self, update):
+        if post := update.get("channel_post"):
+            sender = post.get("from") or {}
+            channel_id = (post.get("chat") or {}).get("id")
+            text = post.get("text") or ""
+            if not text.startswith("/") and channel_id:
+                owner = self.store.channel_owner(channel_id)
+                return (self.store.user_language(owner) or "en") if owner else "en"
+        else:
+            sender = (update.get("message") or update.get("callback_query") or {}).get("from") or {}
+        user_id = sender.get("id")
+        stored = self.store.user_language(user_id) if user_id else None
+        return stored or from_telegram(sender.get("language_code"))
+
     async def dispatch(self, update: dict):
         async with self._updates:
+            token = LANGUAGE.set("en")
             try:
+                LANGUAGE.set(self._update_language(update))
                 if message := update.get("message"):
                     if message.get("chat", {}).get("type") == "private":
                         await self.private(message)
@@ -48,6 +65,8 @@ class Bot:
                     await self.callback(callback)
             except Exception as exc:  # noqa: BLE001 - isolate an external operation, without logging its payload
                 log.error("Update processing failed (%s)", type(exc).__name__)
+            finally:
+                LANGUAGE.reset(token)
 
     async def _sponsor(self, user_id: int) -> bool:
         if not self.settings.sponsor_enabled:
@@ -63,10 +82,11 @@ class Bot:
             pass
         await self.telegram.send(
             user_id,
-            "🔒 <b>One last step</b>\n\nSubscribe to the channel to use TG Tagger, then check your subscription.",
+            tr("🔒 <b>One last step</b>\n\nSubscribe to the channel to use TG Tagger, then check your subscription."),
             reply_markup=menu.keyboard(
-                [{"text": "📣 Subscribe", "url": self.settings.sponsor_channel_link}],
-                [menu.button("✅ Check subscription", "menu:sponsor_check")],
+                [{"text": tr("📣 Subscribe"), "url": self.settings.sponsor_channel_link}],
+                [menu.button(tr("✅ Check subscription"), "menu:sponsor_check")],
+                [menu.button(tr("🌐 Language"), "menu:language")],
             ),
         )
         return False
@@ -77,11 +97,12 @@ class Bot:
             (sender.get("first_name", "") + " " + sender.get("last_name", "")).strip(),
             sender.get("username", ""),
         )
+        self.store.set_language(sender["id"], from_telegram(sender.get("language_code")), initial=True)
 
     async def _tags(self, message):
         sender_id = message["from"]["id"]
         if not is_owner_private_message(message, self.settings.admin_id):
-            await self.telegram.send(sender_id, "Access denied. Only the bot owner can configure tags.")
+            await self.telegram.send(sender_id, tr("Access denied. Only the bot owner can configure tags."))
             return
         argument = message["text"].split(maxsplit=1)[1] if len(message["text"].split(maxsplit=1)) == 2 else ""
         try:
@@ -92,12 +113,12 @@ class Bot:
             elif not argument:
                 tags = self.store.get_allowed_tags()
             else:
-                await self.telegram.send(sender_id, TAG_HELP)
+                await self.telegram.send(sender_id, tr(TAG_HELP))
                 return
-            description = " ".join(tags) if tags else "No allowed tags configured. Automatic tagging is disabled."
-            await self.telegram.send(sender_id, description + "\n\n" + TAG_HELP)
+            description = " ".join(tags) if tags else tr("No allowed tags configured. Automatic tagging is disabled.")
+            await self.telegram.send(sender_id, description + "\n\n" + tr(TAG_HELP))
         except TagValidationError as exc:
-            await self.telegram.send(sender_id, escape(str(exc)) + "\n\n" + TAG_HELP)
+            await self.telegram.send(sender_id, escape(str(exc)) + "\n\n" + tr(TAG_HELP))
 
     def _set_prompt(self, kind, value=None):
         self.owner_prompt = (kind, value, time.monotonic() + 600)
@@ -115,11 +136,15 @@ class Bot:
         if prompt is None:
             if was_prompting:
                 await self.telegram.send(
-                    user_id, "This selection expired. Reopen the main menu.", reply_markup=menu.keyboard(menu.back())
+                    user_id,
+                    tr("This selection expired. Reopen the main menu."),
+                    reply_markup=menu.keyboard(menu.back()),
                 )
             return was_prompting
         if not is_owner_private_message(message, self.settings.admin_id):
-            await self.telegram.send(user_id, "Send your own text or cancel.", reply_markup=menu.keyboard(menu.back()))
+            await self.telegram.send(
+                user_id, tr("Send your own text or cancel."), reply_markup=menu.keyboard(menu.back())
+            )
             return True
         kind, value, _ = prompt
         if kind == "tags":
@@ -131,24 +156,27 @@ class Bot:
             self.owner_prompt = None
             self.store.replace_allowed_tags(tags)
             text, markup = self.menu_screen(user_id, "tags")
-            await self.telegram.send(user_id, "✅ Tags updated.\n\n" + text, reply_markup=markup)
+            await self.telegram.send(user_id, tr("✅ Tags updated.\n\n") + text, reply_markup=markup)
             return True
         if kind == "archive":
             ids = message["text"].split()
             if parse_range(["preview", str(value), *ids]) is None:
-                await self.telegram.send(user_id, menu.ARCHIVE_INPUT, reply_markup=menu.keyboard(menu.back()))
+                await self.telegram.send(user_id, tr(menu.ARCHIVE_INPUT), reply_markup=menu.keyboard(menu.back()))
                 return True
             self.owner_prompt = None
             await self.archive.handle(dict(message, text=f"/archive preview {value} {' '.join(ids)}"))
             return True
         await self.telegram.send(
-            user_id, "Confirm the clear action using its button, or cancel.", reply_markup=menu.keyboard(menu.back())
+            user_id,
+            tr("Confirm the clear action using its button, or cancel."),
+            reply_markup=menu.keyboard(menu.back()),
         )
         return True
 
     def usage_text(self, user_id):
         lines = [
-            f"📊 <b>Daily usage</b>\nReset: 00:00 UTC.\nChat: {self.store.usage(user_id)}/{self.settings.daily_rate_limit}"
+            tr("📊 <b>Daily usage</b>\nReset: 00:00 UTC.\nChat: ")
+            + f"{self.store.usage(user_id)}/{self.settings.daily_rate_limit}"
         ]
         lines.extend(
             f"{escape(row['channel_name'])}: {self.store.usage(row['channel_id'], channel=True)}/{self.settings.daily_rate_limit}"
@@ -160,13 +188,17 @@ class Bot:
         home = menu.keyboard(menu.back())
         owner = user_id == self.settings.admin_id
         if page == "home":
-            return menu.HOME, menu.home_keyboard(owner, bool(self.statistics))
+            return tr(menu.HOME), menu.home_keyboard(owner, bool(self.statistics))
+        if page == "language":
+            return tr("🌐 <b>Choose language</b>"), menu.keyboard(
+                [menu.button("English", "menu:language:en"), menu.button("Русский", "menu:language:ru")], menu.back()
+            )
         if page == "help":
-            return menu.HELP, home
+            return tr(menu.HELP), home
         if page == "usage":
             return self.usage_text(user_id), home
         if page == "connect":
-            return menu.CONNECT, menu.keyboard([menu.button("↩ Channels", "menu:channels")], menu.back())
+            return tr(menu.CONNECT), menu.keyboard([menu.button(tr("↩ Channels"), "menu:channels")], menu.back())
         if page == "channels":
             rows = self.store.user_channels(user_id)
             channels = "\n".join(
@@ -174,8 +206,8 @@ class Bot:
                 for row in rows
             )
             return (
-                "📣 <b>Connected channels</b>\n" + (channels or "No connected channels yet."),
-                menu.keyboard([menu.button("➕ Connect or disconnect", "menu:connect")], menu.back()),
+                tr("📣 <b>Connected channels</b>\n") + (channels or tr("No connected channels yet.")),
+                menu.keyboard([menu.button(tr("➕ Connect or disconnect"), "menu:connect")], menu.back()),
             )
         if page == "summary":
             return self.summary_menu(user_id)
@@ -183,17 +215,17 @@ class Bot:
             return None
         if page == "tags":
             tags = self.store.get_allowed_tags()
-            text = "🏷 <b>Allowed tags</b>\n\n" + (
-                " ".join(tags) if tags else "No tags configured. Automatic tagging is disabled."
+            text = tr("🏷 <b>Allowed tags</b>\n\n") + (
+                " ".join(tags) if tags else tr("No tags configured. Automatic tagging is disabled.")
             )
             return text, menu.keyboard(
-                [menu.button("✏ Replace list", "menu:tags_edit")],
-                [menu.button("🗑 Clear all", "menu:tags_clear")],
+                [menu.button(tr("✏ Replace list"), "menu:tags_edit")],
+                [menu.button(tr("🗑 Clear all"), "menu:tags_clear")],
                 menu.back(),
             )
         if page == "archive":
             if not self.settings.archive_enabled:
-                return "🗂 <b>Archive</b>\nArchive tagging is not configured.", home
+                return tr("🗂 <b>Archive</b>\nArchive tagging is not configured."), home
             channels = [row for row in self.store.user_channels(user_id) if row["is_active"]]
             rows = [
                 [
@@ -203,16 +235,18 @@ class Bot:
                 ]
                 for row in channels
             ]
-            text = "🗂 <b>Archive tagging</b>\nChoose a connected channel. Changes are previewed before you apply them."
+            text = tr(
+                "🗂 <b>Archive tagging</b>\nChoose a connected channel. Changes are previewed before you apply them."
+            )
             if not rows:
-                text += "\nNo active channels connected."
+                text += tr("\nNo active channels connected.")
             return text, menu.keyboard(*rows, menu.back())
         return None
 
     async def _send_menu(self, user_id, page):
         screen = self.menu_screen(user_id, page)
         if screen is None:
-            await self.telegram.send(user_id, "Access denied.")
+            await self.telegram.send(user_id, tr("Access denied."))
             return
         text, markup = screen
         await self.telegram.send(user_id, text, reply_markup=markup)
@@ -236,6 +270,7 @@ class Bot:
             message = dict(message, text=command + (" " + argument if argument else ""))
         elif not command.startswith("/"):
             command = ""
+        self._register_user(sender)
         if command and user_id == self.settings.admin_id:
             self.owner_prompt = None
         if command == "/tags" and isinstance(message.get("text"), str):
@@ -246,13 +281,15 @@ class Bot:
             if await self._sponsor(user_id):
                 await self.archive.handle(message)
             return
-        self._register_user(sender)
+        if command == "/language":
+            await self._send_menu(user_id, "language")
+            return
         if command in ("/start", "/help", "/commands", "/faq"):
             if await self._sponsor(user_id):
                 await self._send_menu(user_id, "home" if command == "/start" else "help")
             return
         if command in ("/connect", "/disconnect", "/claim"):
-            await self.telegram.send(user_id, "Use that command in the channel, with author profiles enabled.")
+            await self.telegram.send(user_id, tr("Use that command in the channel, with author profiles enabled."))
             return
         if not await self._sponsor(user_id):
             return
@@ -262,7 +299,7 @@ class Bot:
             )
         elif command in ("/stats", "/reachability", "/broadcast"):
             if not is_owner_private_message(message, self.settings.admin_id):
-                await self.telegram.send(user_id, "Access denied.")
+                await self.telegram.send(user_id, tr("Access denied."))
                 return
             if command == "/stats" and self.statistics:
                 await self.statistics.show(user_id)
@@ -271,7 +308,7 @@ class Bot:
             elif command == "/broadcast":
                 await self.broadcast(user_id, argument.strip())
         elif command:
-            await self.telegram.send(user_id, "Unknown command. Use /commands.")
+            await self.telegram.send(user_id, tr("Unknown command. Use /commands."))
         else:
             if user_id == self.settings.admin_id and await self._owner_input(message):
                 return
@@ -309,7 +346,7 @@ class Bot:
         sender = post.get("from") or {}
         user_id = sender.get("id")
         if not user_id or sender.get("is_bot") or post.get("sender_chat") or post.get("forward_origin"):
-            await self.telegram.send(channel_id, "Enable signed messages and author profiles before connecting.")
+            await self.telegram.send(channel_id, tr("Enable signed messages and author profiles before connecting."))
             return
         if not await self.telegram.can_edit(channel_id, user_id):
             return
@@ -328,15 +365,21 @@ class Bot:
             self.store.set_channel_active(channel_id, True)
         await self.telegram.send(
             user_id,
-            f"{command[1:].capitalize()} completed."
+            tr(
+                {
+                    "/connect": "Connect completed.",
+                    "/claim": "Claim completed.",
+                    "/disconnect": "Disconnect completed.",
+                }[command]
+            )
             if success
-            else "Channel operation rejected. Check ownership and connection limits.",
+            else tr("Channel operation rejected. Check ownership and connection limits."),
         )
 
     async def tag_message(self, message: dict, user_id: int, *, channel=False):
         allowed = self.store.get_allowed_tags()
         if not allowed or not self.settings.max_tags_per_post:
-            await self.telegram.send(user_id, "Automatic tagging is disabled. No allowed tags are configured.")
+            await self.telegram.send(user_id, tr("Automatic tagging is disabled. No allowed tags are configured."))
             return
         chat_id = message["chat"]["id"]
         message_id = message["message_id"]
@@ -346,7 +389,7 @@ class Bot:
         if channel and utf16_length(text) >= (
             self.settings.max_caption_chars if caption else self.settings.max_post_chars
         ):
-            await self.telegram.send(user_id, "Post exceeds the configured character limit. Original unchanged.")
+            await self.telegram.send(user_id, tr("Post exceeds the configured character limit. Original unchanged."))
             return
         reserve = self.store.reserve_channel if channel else self.store.reserve_user
         refund = self.store.refund_channel if channel else self.store.refund_user
@@ -354,28 +397,28 @@ class Bot:
         if reservation is None:
             if self.store.already_processed(chat_id, message_id, channel=channel):
                 return
-            await self.telegram.send(user_id, "Daily request limit reached. Use /tokens.")
+            await self.telegram.send(user_id, tr("Daily request limit reached. Use /tokens."))
             return
         provider_started = False
         progress = None
         try:
             try:
-                progress = await self.telegram.send(user_id, "⏳ Processing your request…")
+                progress = await self.telegram.send(user_id, tr("⏳ Processing your request…"))
             except TelegramError:
                 log.warning("Progress notification unavailable")
             links = await self.content.fetch(text, entities)
             urls = extract_urls(text, entities, self.settings.max_links)
             if len(urls) == 1 and text.strip() == urls[0] and not any(link.content for link in links):
-                await self.telegram.send(user_id, "Unable to retrieve content from the link. Original unchanged.")
+                await self.telegram.send(user_id, tr("Unable to retrieve content from the link. Original unchanged."))
                 return
             provider_started = True
             candidates = await self.provider.generate_tags(text, links, allowed)
             if candidates is None:
-                await self.telegram.send(user_id, "Tag generation failed. Original unchanged.")
+                await self.telegram.send(user_id, tr("Tag generation failed. Original unchanged."))
                 return
             tags = filter_tags(candidates, self.store.get_allowed_tags())[: self.settings.max_tags_per_post]
             if not tags:
-                await self.telegram.send(user_id, "No matching allowed tags. Original unchanged.")
+                await self.telegram.send(user_id, tr("No matching allowed tags. Original unchanged."))
                 return
             actor = self.store.channel(chat_id) if channel else self.store.user(chat_id)
             summary = ""
@@ -391,7 +434,7 @@ class Bot:
                     links[0].content, links[0].source, "caption" if caption else "text"
                 )
                 if isinstance(generated, str):
-                    summary = "AI-generated summary (check important info): " + strip_generated_markers(generated)
+                    summary = tr("AI-generated summary (check important info): ") + strip_generated_markers(generated)
             # Never trust the stale allowlist or ownership after a provider call.
             current_allowed = self.store.get_allowed_tags()
             usage = self.store.usage(chat_id, channel=channel)
@@ -404,21 +447,22 @@ class Bot:
                     edit = append_tags(message, candidates, current_allowed, self.settings.max_tags_per_post)
                     summary_separate = edit is not None
                 if not edit:
-                    await self.telegram.send(user_id, "No new matching tags or post too long. Original unchanged.")
+                    await self.telegram.send(user_id, tr("No new matching tags or post too long. Original unchanged."))
                     return
                 await self.telegram.edit(chat_id, message_id, **edit)
-                notice = f"Post edited. Tokens used: {usage}/{self.settings.daily_rate_limit}."
+                notice = tr("Post edited. Tokens used: ") + f"{usage}/{self.settings.daily_rate_limit}."
                 if summary_separate:
                     notice += "\n\n" + escape(summary[:3000])
             else:
                 tags = filter_tags(candidates, current_allowed)[: self.settings.max_tags_per_post]
                 if not tags:
-                    await self.telegram.send(user_id, "No matching allowed tags. Original unchanged.")
+                    await self.telegram.send(user_id, tr("No matching allowed tags. Original unchanged."))
                     return
                 notice = (
                     " ".join(tags)
                     + ("\n\n" + escape(summary[:3000]) if summary else "")
-                    + f"\n\nTokens used: {usage}/{self.settings.daily_rate_limit}."
+                    + tr("\n\nTokens used: ")
+                    + f"{usage}/{self.settings.daily_rate_limit}."
                 )
             await self.telegram.send(user_id, notice)
         except TelegramError:
@@ -439,18 +483,23 @@ class Bot:
         await self._send_menu(user_id, "channels")
 
     def summary_menu(self, user_id):
-        rows = [(user_id, "Private chat", self.store.user(user_id)["summary_feature"])]
+        rows = [(user_id, tr("Private chat"), self.store.user(user_id)["summary_feature"])]
         rows.extend(
             (row["channel_id"], row["channel_name"], row["summary_feature"])
             for row in self.store.user_channels(user_id)
         )
         lines, keyboard = [], []
         for entity_id, name, enabled in rows:
-            lines.append(f"{escape(name)}: {'enabled' if enabled else 'disabled'}")
+            lines.append(f"{escape(name)}: {tr('enabled') if enabled else tr('disabled')}")
             keyboard.append(
-                [{"text": ("Disable " if enabled else "Enable ") + name[:40], "callback_data": f"/summary {entity_id}"}]
+                [
+                    {
+                        "text": (tr("Disable ") if enabled else tr("Enable ")) + name[:40],
+                        "callback_data": f"/summary {entity_id}",
+                    }
+                ]
             )
-        return "📝 <b>Summary settings</b>\n" + "\n".join(lines), menu.keyboard(*keyboard, menu.back())
+        return tr("📝 <b>Summary settings</b>\n") + "\n".join(lines), menu.keyboard(*keyboard, menu.back())
 
     async def _menu_callback(self, sender, message, data):
         user_id = sender["id"]
@@ -461,12 +510,12 @@ class Bot:
             page = "home"
         if owner and page == "tags_edit":
             self._set_prompt("tags")
-            screen = menu.TAG_INPUT, menu.keyboard(menu.back())
+            screen = tr(menu.TAG_INPUT), menu.keyboard(menu.back())
         elif owner and page == "tags_clear":
             self._set_prompt("clear")
             screen = (
-                "⚠️ Clear every allowed tag? Automatic tagging will stop.",
-                menu.keyboard([menu.button("Confirm clear", "menu:confirm_clear")], menu.back()),
+                tr("⚠️ Clear every allowed tag? Automatic tagging will stop."),
+                menu.keyboard([menu.button(tr("Confirm clear"), "menu:confirm_clear")], menu.back()),
             )
         elif owner and page == "confirm_clear":
             prompt = self._prompt()
@@ -489,7 +538,7 @@ class Bot:
             ):
                 return False
             self._set_prompt("archive", channel_id)
-            screen = menu.ARCHIVE_INPUT, menu.keyboard([menu.button("↩ Archive", "menu:archive")], menu.back())
+            screen = tr(menu.ARCHIVE_INPUT), menu.keyboard([menu.button(tr("↩ Archive"), "menu:archive")], menu.back())
         elif owner and page == "stats" and self.statistics:
             self.owner_prompt = None
             await self.statistics.show(user_id)
@@ -511,16 +560,38 @@ class Bot:
         chat = message.get("chat") or {}
         data = query.get("data") or ""
         if chat.get("type") != "private" or not sender_id or sender.get("is_bot") or sender_id != chat.get("id"):
-            await self.telegram.answer(query["id"], "Access denied.", alert=True)
+            await self.telegram.answer(query["id"], tr("Access denied."), alert=True)
+            return
+        if data == "menu:language":
+            self._register_user(sender)
+            if sender_id == self.settings.admin_id:
+                self.owner_prompt = None
+            text, markup = self.menu_screen(sender_id, "language")
+            await self.telegram.edit(sender_id, message["message_id"], text, parse_mode="HTML", reply_markup=markup)
+            await self.telegram.answer(query["id"])
+            return
+        if data.startswith("menu:language:"):
+            language = data.removeprefix("menu:language:")
+            if language not in SUPPORTED:
+                await self.telegram.answer(query["id"], tr("Access denied or expired action."), alert=True)
+                return
+            self._register_user(sender)
+            self.store.set_language(sender_id, language)
+            LANGUAGE.set(language)
+            if sender_id == self.settings.admin_id:
+                self.owner_prompt = None
+            if await self._sponsor(sender_id):
+                await self._menu_callback(sender, message, "menu:home")
+            await self.telegram.answer(query["id"])
             return
         if not await self._sponsor(sender_id):
-            await self.telegram.answer(query["id"], "Subscribe first.", alert=True)
+            await self.telegram.answer(query["id"], tr("Subscribe first."), alert=True)
             return
         args = data.split()
         archive_action = re.fullmatch(r"archive:(apply|cancel):([0-9a-f]{16})", data)
         if data.startswith("menu:"):
             if not await self._menu_callback(sender, message, data):
-                await self.telegram.answer(query["id"], "Access denied or expired action.", alert=True)
+                await self.telegram.answer(query["id"], tr("Access denied or expired action."), alert=True)
                 return
         elif archive_action and sender_id == self.settings.admin_id:
             self.owner_prompt = None
@@ -536,14 +607,14 @@ class Bot:
             except ValueError:
                 state = None
             if state is None:
-                await self.telegram.answer(query["id"], "Access denied.", alert=True)
+                await self.telegram.answer(query["id"], tr("Access denied."), alert=True)
                 return
             text, markup = self.summary_menu(sender_id)
             await self.telegram.edit(sender_id, message["message_id"], text, parse_mode="HTML", reply_markup=markup)
         elif args and args[0] in ("/stats", "/toggle") and sender_id == self.settings.admin_id and self.statistics:
             await self.statistics.callback(sender_id, data)
         else:
-            await self.telegram.answer(query["id"], "This action is no longer available.", alert=True)
+            await self.telegram.answer(query["id"], tr("This action is no longer available."), alert=True)
             return
         await self.telegram.answer(query["id"])
 
@@ -562,11 +633,11 @@ class Bot:
                     continue
                 active = False
             (self.store.set_channel_active if channel else self.store.set_user_active)(chat_id, active)
-        await self.telegram.send(owner, "Reachability check finished.")
+        await self.telegram.send(owner, tr("Reachability check finished."))
 
     async def broadcast(self, owner, text):
         if not text:
-            await self.telegram.send(owner, "Usage: /broadcast MESSAGE")
+            await self.telegram.send(owner, tr("Usage: /broadcast MESSAGE"))
             return
         sent = failed = 0
         for row in self.store.all_users():
@@ -578,4 +649,6 @@ class Bot:
             except TelegramError:
                 failed += 1
             await asyncio.sleep(0.1)
-        await self.telegram.send(owner, f"Broadcast finished: {sent} sent, {failed} failed.")
+        await self.telegram.send(
+            owner, tr("Broadcast finished: ") + f"{sent}" + tr(" sent, ") + f"{failed}" + tr(" failed.")
+        )
