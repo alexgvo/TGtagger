@@ -54,13 +54,20 @@ class Bot:
             return True
         try:
             member = await self.telegram.member(self.settings.sponsor_channel_id, user_id)
-            if member.get("status") in ("member", "administrator", "creator"):
+            if isinstance(member, dict) and (
+                member.get("status") in ("member", "administrator", "creator")
+                or (member.get("status") == "restricted" and member.get("is_member") is True)
+            ):
                 return True
         except TelegramError:
             pass
         await self.telegram.send(
             user_id,
-            f'Join the sponsor channel first: <a href="{escape(self.settings.sponsor_channel_link, quote=True)}">Join channel</a>.',
+            "🔒 <b>One last step</b>\n\nSubscribe to the channel to use TG Tagger, then check your subscription.",
+            reply_markup=menu.keyboard(
+                [{"text": "📣 Subscribe", "url": self.settings.sponsor_channel_link}],
+                [menu.button("✅ Check subscription", "menu:sponsor_check")],
+            ),
         )
         return False
 
@@ -232,10 +239,12 @@ class Bot:
         if command and user_id == self.settings.admin_id:
             self.owner_prompt = None
         if command == "/tags" and isinstance(message.get("text"), str):
-            await self._tags(message)
+            if await self._sponsor(user_id):
+                await self._tags(message)
             return
         if command == "/archive" and isinstance(message.get("text"), str):
-            await self.archive.handle(message)
+            if await self._sponsor(user_id):
+                await self.archive.handle(message)
             return
         self._register_user(sender)
         if command in ("/start", "/help", "/commands", "/faq"):
@@ -303,6 +312,8 @@ class Bot:
             await self.telegram.send(channel_id, "Enable signed messages and author profiles before connecting.")
             return
         if not await self.telegram.can_edit(channel_id, user_id):
+            return
+        if command != "/disconnect" and not await self._sponsor(user_id):
             return
         self._register_user(sender)
         self.store.register_channel(channel_id, chat.get("title", ""), chat.get("username", ""))
@@ -444,10 +455,10 @@ class Bot:
     async def _menu_callback(self, sender, message, data):
         user_id = sender["id"]
         owner = user_id == self.settings.admin_id
-        if not await self._sponsor(user_id):
-            return False
         self._register_user(sender)
         page = data.removeprefix("menu:")
+        if page == "sponsor_check":
+            page = "home"
         if owner and page == "tags_edit":
             self._set_prompt("tags")
             screen = menu.TAG_INPUT, menu.keyboard(menu.back())
@@ -501,6 +512,9 @@ class Bot:
         data = query.get("data") or ""
         if chat.get("type") != "private" or not sender_id or sender.get("is_bot") or sender_id != chat.get("id"):
             await self.telegram.answer(query["id"], "Access denied.", alert=True)
+            return
+        if not await self._sponsor(sender_id):
+            await self.telegram.answer(query["id"], "Subscribe first.", alert=True)
             return
         args = data.split()
         archive_action = re.fullmatch(r"archive:(apply|cancel):([0-9a-f]{16})", data)

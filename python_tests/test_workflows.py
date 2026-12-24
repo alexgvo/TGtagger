@@ -322,6 +322,60 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         await self.bot.dispatch(private("text"))
         self.assertEqual(self.store.usage(OWNER), 1)
 
+    def require_subscription(self):
+        self.bot.settings = replace(
+            self.settings,
+            sponsor_enabled=True,
+            sponsor_channel_id="@sponsor",
+            sponsor_channel_link="https://t.me/sponsor",
+        )
+        self.telegram.membership = "left"
+
+    async def test_subscription_gate_has_subscribe_and_check_buttons(self):
+        self.require_subscription()
+        await self.bot.dispatch(private("/start"))
+        rows = self.telegram.sent_options[-1]["reply_markup"]["inline_keyboard"]
+        self.assertEqual(
+            (rows[0][0]["url"], rows[1][0]["callback_data"]), ("https://t.me/sponsor", "menu:sponsor_check")
+        )
+
+    async def test_subscription_check_unlocks_main_menu_after_joining(self):
+        self.require_subscription()
+        self.telegram.membership = "member"
+        await self.menu_click("menu:sponsor_check")
+        self.assertIn("menu:channels", self.actions(self.telegram.edits[-1][3]["reply_markup"]))
+
+    async def test_unsubscribed_user_cannot_use_menu_callback(self):
+        self.require_subscription()
+        await self.menu_click("menu:channels")
+        self.assertEqual(self.telegram.edits, [])
+
+    async def test_unsubscribed_owner_cannot_apply_archive(self):
+        self.require_subscription()
+        await self.menu_click("archive:apply:" + "a" * 16)
+        self.assertEqual(self.bot.archive.calls, [])
+
+    async def test_unsubscribed_owner_cannot_use_raw_archive_command(self):
+        self.require_subscription()
+        await self.bot.dispatch(private(f"/archive preview {CHANNEL} 48 57"))
+        self.assertEqual(self.bot.archive.calls, [])
+
+    async def test_unsubscribed_owner_cannot_clear_tags_using_raw_command(self):
+        self.require_subscription()
+        await self.bot.dispatch(private("/tags clear"))
+        self.assertEqual(self.store.get_allowed_tags(), ["#AI"])
+
+    async def test_unsubscribed_user_cannot_toggle_summary_using_old_callback(self):
+        self.require_subscription()
+        old = self.store.user(OWNER)["summary_feature"]
+        await self.menu_click(f"/summary {OWNER}")
+        self.assertEqual(self.store.user(OWNER)["summary_feature"], old)
+
+    async def test_unsubscribed_channel_owner_cannot_call_ai(self):
+        self.require_subscription()
+        await self.bot.dispatch(channel("original post"))
+        self.assertEqual(self.provider.calls, [])
+
     async def test_sponsor_blocks_provider(self):
         self.bot.settings = replace(
             self.settings,

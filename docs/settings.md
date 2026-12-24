@@ -45,7 +45,7 @@ Zero disables the corresponding limit-controlled operation for request allowance
 ## Optional integration settings
 
 - Archive: set both `TELEGRAM_MT_API_ID` and `TELEGRAM_MT_API_HASH` or leave both blank. See [archive mode](archive.md).
-- Sponsor: `ENABLE_SPONSOR_CHANNEL=false` by default. When enabled, set `SPONSOR_CHANNEL_ID` and `SPONSOR_CHANNEL_LINK`.
+- Sponsor: `ENABLE_SPONSOR_CHANNEL=false` by default. When enabled, set `SPONSOR_CHANNEL_ID` and `SPONSOR_CHANNEL_LINK` and add the bot as an administrator in that channel so Telegram can reliably verify membership. Non-members see Subscribe and Check subscription buttons instead of accessing the bot. Disconnecting an existing channel remains available.
 - Trusted API endpoints: `TELEGRAM_BASE_URL` (defaults to `https://api.telegram.org`), `GEMINI_BASE_URL` (default `https://generativelanguage.googleapis.com/v1beta/models`), `OPENROUTER_BASE_URL` (default `https://openrouter.ai/api/v1`), `TEXTRAZOR_BASE_URL` (default `https://api.textrazor.com`). Only set an alternative endpoint when you trust it with credentials and content.
 
 When using an online provider, message text and supported link text are sent to it. Disable link fetching for sensitive channels. Text is processed without prior translation; the owner vocabulary is authoritative, regardless of provider output.
