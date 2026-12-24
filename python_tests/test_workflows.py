@@ -23,6 +23,7 @@ CHANNEL = -1001234567890
 class FakeTelegram:
     def __init__(self):
         self.sent = []
+        self.sent_options = []
         self.edits = []
         self.answers = []
         self.can_edit_value = True
@@ -30,6 +31,7 @@ class FakeTelegram:
 
     async def send(self, chat_id, text, **kwargs):
         self.sent.append((chat_id, text))
+        self.sent_options.append(kwargs)
         return {"message_id": 100}
 
     async def edit(self, chat_id, message_id, text, **kwargs):
@@ -76,8 +78,11 @@ class FakeContent:
 
 
 class FakeArchive:
-    async def handle(self, *_):
-        pass
+    def __init__(self):
+        self.calls = []
+
+    async def handle(self, message):
+        self.calls.append(message)
 
 
 def private(text, user=OWNER, **kwargs):
@@ -117,6 +122,105 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.store.register_channel(CHANNEL)
         self.store.connect_channel(OWNER, CHANNEL)
         self.store.replace_allowed_tags(["AI"])
+
+    async def menu_click(self, data, user=OWNER, chat_type="private"):
+        await self.bot.dispatch(
+            {
+                "callback_query": {
+                    "id": "menu",
+                    "from": {"id": user},
+                    "message": {"chat": {"type": chat_type, "id": user}, "message_id": 100},
+                    "data": data,
+                }
+            }
+        )
+
+    @staticmethod
+    def actions(markup):
+        return {button["callback_data"] for row in markup["inline_keyboard"] for button in row}
+
+    async def test_welcome_uses_the_display_name_with_space(self):
+        await self.bot.dispatch(private("/start"))
+        self.assertIn("<b>TG Tagger</b>", self.telegram.sent[-1][1])
+
+    async def test_owner_start_menu_has_owner_and_public_actions(self):
+        await self.bot.dispatch(private("/start"))
+        self.assertEqual(
+            self.actions(self.telegram.sent_options[-1]["reply_markup"]),
+            {"menu:channels", "menu:usage", "menu:summary", "menu:help", "menu:tags", "menu:archive"},
+        )
+
+    async def test_other_user_start_hides_owner_actions(self):
+        await self.bot.dispatch(private("/start", OTHER))
+        self.assertNotIn("menu:tags", self.actions(self.telegram.sent_options[-1]["reply_markup"]))
+
+    async def test_channel_menu_is_guided(self):
+        await self.menu_click("menu:channels")
+        markup = self.telegram.edits[-1][3]["reply_markup"]
+        self.assertIn("menu:connect", self.actions(markup))
+
+    async def test_summary_menu_has_main_menu_navigation(self):
+        await self.menu_click("menu:summary")
+        self.assertIn("menu:home", self.actions(self.telegram.edits[-1][3]["reply_markup"]))
+
+    async def test_owner_can_replace_tags_from_prompt(self):
+        await self.menu_click("menu:tags_edit")
+        await self.bot.dispatch(private("#Python #DevOps"))
+        self.assertEqual(self.store.get_allowed_tags(), ["#Python", "#DevOps"])
+
+    async def test_other_user_cannot_open_tag_edit(self):
+        await self.menu_click("menu:tags_edit", OTHER)
+        self.assertIsNone(self.bot.owner_prompt)
+
+    async def test_group_callback_cannot_open_owner_prompt(self):
+        await self.menu_click("menu:tags_edit", OWNER, "group")
+        self.assertIsNone(self.bot.owner_prompt)
+
+    async def test_forwarded_text_does_not_replace_tags(self):
+        await self.menu_click("menu:tags_edit")
+        await self.bot.dispatch(private("#Python", forward_origin={"type": "user"}))
+        self.assertEqual(self.store.get_allowed_tags(), ["#AI"])
+
+    async def test_main_menu_cancels_pending_tag_edit(self):
+        await self.menu_click("menu:tags_edit")
+        await self.menu_click("menu:home")
+        await self.bot.dispatch(private("ordinary text"))
+        self.assertEqual(self.store.get_allowed_tags(), ["#AI"])
+
+    async def test_clear_requires_confirmation(self):
+        await self.menu_click("menu:tags_clear")
+        self.assertEqual(self.store.get_allowed_tags(), ["#AI"])
+
+    async def test_confirmed_clear_removes_tags(self):
+        await self.menu_click("menu:tags_clear")
+        await self.menu_click("menu:confirm_clear")
+        self.assertEqual(self.store.get_allowed_tags(), [])
+
+    async def test_forged_confirm_clear_has_no_effect(self):
+        await self.menu_click("menu:confirm_clear")
+        self.assertEqual(self.store.get_allowed_tags(), ["#AI"])
+
+    async def test_owner_archive_callback_requires_valid_private_owner(self):
+        await self.menu_click("archive:apply:" + "a" * 16, OTHER)
+        self.assertEqual(self.bot.archive.calls, [])
+
+    async def test_owner_archive_apply_button_routes_exact_token(self):
+        await self.menu_click("archive:apply:" + "a" * 16)
+        self.assertEqual(self.bot.archive.calls[-1]["text"], "/archive apply " + "a" * 16)
+
+    async def test_archive_menu_guides_range_without_raw_commands(self):
+        self.bot.settings = replace(self.settings, archive_api_id=1, archive_api_hash="dummy")
+        await self.menu_click("menu:archive")
+        self.assertIn(f"menu:archive_channel:{CHANNEL}", self.actions(self.telegram.edits[-1][3]["reply_markup"]))
+        await self.menu_click(f"menu:archive_channel:{CHANNEL}")
+        await self.bot.dispatch(private("48 57"))
+        self.assertEqual(self.bot.archive.calls[-1]["text"], f"/archive preview {CHANNEL} 48 57")
+
+    async def test_archive_range_rejects_more_than_ten_ids(self):
+        self.bot.settings = replace(self.settings, archive_api_id=1, archive_api_hash="dummy")
+        await self.menu_click(f"menu:archive_channel:{CHANNEL}")
+        await self.bot.dispatch(private("48 58"))
+        self.assertEqual(self.bot.archive.calls, [])
 
     async def test_owner_set_tags(self):
         await self.bot.dispatch(private("/tags set #Python #DevOps"))
@@ -217,6 +321,60 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.provider.candidates = None
         await self.bot.dispatch(private("text"))
         self.assertEqual(self.store.usage(OWNER), 1)
+
+    def require_subscription(self):
+        self.bot.settings = replace(
+            self.settings,
+            sponsor_enabled=True,
+            sponsor_channel_id="@sponsor",
+            sponsor_channel_link="https://t.me/sponsor",
+        )
+        self.telegram.membership = "left"
+
+    async def test_subscription_gate_has_subscribe_and_check_buttons(self):
+        self.require_subscription()
+        await self.bot.dispatch(private("/start"))
+        rows = self.telegram.sent_options[-1]["reply_markup"]["inline_keyboard"]
+        self.assertEqual(
+            (rows[0][0]["url"], rows[1][0]["callback_data"]), ("https://t.me/sponsor", "menu:sponsor_check")
+        )
+
+    async def test_subscription_check_unlocks_main_menu_after_joining(self):
+        self.require_subscription()
+        self.telegram.membership = "member"
+        await self.menu_click("menu:sponsor_check")
+        self.assertIn("menu:channels", self.actions(self.telegram.edits[-1][3]["reply_markup"]))
+
+    async def test_unsubscribed_user_cannot_use_menu_callback(self):
+        self.require_subscription()
+        await self.menu_click("menu:channels")
+        self.assertEqual(self.telegram.edits, [])
+
+    async def test_unsubscribed_owner_cannot_apply_archive(self):
+        self.require_subscription()
+        await self.menu_click("archive:apply:" + "a" * 16)
+        self.assertEqual(self.bot.archive.calls, [])
+
+    async def test_unsubscribed_owner_cannot_use_raw_archive_command(self):
+        self.require_subscription()
+        await self.bot.dispatch(private(f"/archive preview {CHANNEL} 48 57"))
+        self.assertEqual(self.bot.archive.calls, [])
+
+    async def test_unsubscribed_owner_cannot_clear_tags_using_raw_command(self):
+        self.require_subscription()
+        await self.bot.dispatch(private("/tags clear"))
+        self.assertEqual(self.store.get_allowed_tags(), ["#AI"])
+
+    async def test_unsubscribed_user_cannot_toggle_summary_using_old_callback(self):
+        self.require_subscription()
+        old = self.store.user(OWNER)["summary_feature"]
+        await self.menu_click(f"/summary {OWNER}")
+        self.assertEqual(self.store.user(OWNER)["summary_feature"], old)
+
+    async def test_unsubscribed_channel_owner_cannot_call_ai(self):
+        self.require_subscription()
+        await self.bot.dispatch(channel("original post"))
+        self.assertEqual(self.provider.calls, [])
 
     async def test_sponsor_blocks_provider(self):
         self.bot.settings = replace(
@@ -366,6 +524,14 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
     async def test_preview_not_editing(self):
         await self.preview()
         self.assertEqual(self.reader.edits, [])
+
+    async def test_archive_preview_contains_exact_confirmation_buttons(self):
+        await self.preview()
+        token = self.controller.plan.token
+        keyboard = self.telegram.sent_options[-1]["reply_markup"]["inline_keyboard"]
+        self.assertEqual(
+            [button["callback_data"] for button in keyboard[0]], [f"archive:apply:{token}", f"archive:cancel:{token}"]
+        )
 
     async def test_apply_preserves_native_entity(self):
         await self.preview()
