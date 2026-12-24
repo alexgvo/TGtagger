@@ -12,6 +12,7 @@ from hashlib import sha256
 from html import escape
 from urllib.parse import urlsplit
 
+from . import menu
 from .tags import filter_new_tags, is_owner_private_message, utf16_length
 
 log = logging.getLogger(__name__)
@@ -531,7 +532,11 @@ class ArchiveController:
                 elif len(args) == 2 and args[0] == "cancel":
                     if self.plan and secrets.compare_digest(args[1], self.plan.token):
                         self.plan = None
-                        await self.telegram.send(owner, "Preview cancelled. No channel posts changed.")
+                        await self.telegram.send(
+                            owner,
+                            "Preview cancelled. No channel posts changed.",
+                            reply_markup=menu.keyboard([menu.button("↩ Archive", "menu:archive")], menu.back()),
+                        )
                     else:
                         await self.telegram.send(owner, "No matching active preview.")
                 else:
@@ -603,7 +608,11 @@ class ArchiveController:
         if skipped:
             total += "\n" + "\n".join(f"#{message_id}: {reason}" for message_id, reason in skipped.items())
         if not entries:
-            await self.telegram.send(owner, "No changes proposed. " + total)
+            await self.telegram.send(
+                owner,
+                "No changes proposed. " + total,
+                reply_markup=menu.keyboard([menu.button("↩ Archive", "menu:archive")], menu.back()),
+            )
             return
         self.plan = Plan(secrets.token_hex(8), channel_id, self.clock() + PLAN_LIFETIME, entries)
         lines = "\n".join(
@@ -614,6 +623,13 @@ class ArchiveController:
             owner,
             f"<b>Preview only — no channel posts changed.</b>\n{lines}\n{total}\nApply: <code>/archive apply {self.plan.token}</code>\nCancel: <code>/archive cancel {self.plan.token}</code>",
             link_preview_options={"is_disabled": True},
+            reply_markup=menu.keyboard(
+                [
+                    menu.button("✅ Apply tags", f"archive:apply:{self.plan.token}"),
+                    menu.button("✖ Cancel", f"archive:cancel:{self.plan.token}"),
+                ],
+                menu.back(),
+            ),
         )
 
     async def apply(self, token: str):
@@ -661,4 +677,5 @@ class ArchiveController:
             owner,
             f"<b>Archive tagging finished.</b>\nUpdated: {updated}. Skipped: {skipped}. Failed or uncertain: {failed}. Not attempted: {remaining}."
             + ("\n" + "\n".join(details) if details else ""),
+            reply_markup=menu.keyboard([menu.button("↩ Archive", "menu:archive")], menu.back()),
         )

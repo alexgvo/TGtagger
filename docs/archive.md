@@ -4,6 +4,8 @@ Archive mode uses native Telegram MTProto message access with the bot's token, n
 
 You must own the bot and be able to edit the connected channel; the bot needs the same channel edit authority.
 
+Open the bot's main menu with `/start`, choose **Archive**, choose your channel, and enter the first and last message IDs. The preview has **Apply tags** and **Cancel** buttons. Alternatively, use the following commands:
+
 1. In a private chat with the bot, send `/archive` to find the connected channel identifier.
 2. Take post IDs from the final component of their Telegram links.
 3. Preview a bounded range, for example `/archive preview -1001234567890 100 109`.

@@ -1,5 +1,7 @@
 # TGtagger
 
+<img src="docs/assets/tgtagger-mascot.jpg" alt="TGtagger mascot" width="160">
+
 **Self-hosted AI hashtag generator and automatic Telegram channel tagging bot.** Categorize Telegram messages, channel posts and media captions by topic, using a fixed set of hashtags you choose. Add searchable tags to new and existing posts without reposting them or creating an ever-growing list of categories.
 
 TGtagger is written in Python and uses SQLite. It is designed for channel owners who want to organize their content automatically, keep their original post formatting, and control which AI provider processes their text.
@@ -7,6 +9,7 @@ TGtagger is written in Python and uses SQLite. It is designed for channel owners
 ## Features
 
 - **Automatic channel post tagging:** analyze new Telegram channel posts, including text and supported photo/document captions; append only relevant hashtags from an owner-defined list.
+- **Guided Telegram interface:** open the main menu to access channels, usage, summaries, tag management and archive previews without memorizing commands.
 - **Existing hashtag management:** configure an approved vocabulary in the bot, reuse existing tags, avoid duplicates, and turn tagging off by clearing the list.
 - **Archive tagging:** preview and apply hashtags to older Telegram posts by message ID using the optional MTProto integration. Edit the existing post instead of flooding the channel with copies.
 - **Private text analysis:** send text or a supported link to the bot and receive relevant hashtag suggestions.
