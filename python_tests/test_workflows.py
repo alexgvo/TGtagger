@@ -12,6 +12,7 @@ from tgtagger.bot import Bot
 from tgtagger.channel_posts import append_tags
 from tgtagger.config import Settings
 from tgtagger.content import LinkContent, UnsafeURL, extract_html, extract_urls, validate_public_url, youtube_video_id
+from tgtagger.i18n import LANGUAGE
 from tgtagger.statistics import counts, render_graph
 from tgtagger.storage import Store
 
@@ -143,11 +144,57 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         await self.bot.dispatch(private("/start"))
         self.assertIn("<b>TG Tagger</b>", self.telegram.sent[-1][1])
 
+    async def test_russian_telegram_locale_selects_russian_welcome(self):
+        update = private("/start", OTHER)
+        update["message"]["from"]["language_code"] = "ru-RU"
+        await self.bot.dispatch(update)
+        self.assertIn("Выберите действие", self.telegram.sent[-1][1])
+
+    async def test_language_selection_persists_and_overrides_telegram_locale(self):
+        await self.menu_click("menu:language:ru", OTHER)
+        update = private("/start", OTHER)
+        update["message"]["from"]["language_code"] = "en"
+        await self.bot.dispatch(update)
+        self.assertIn("Выберите действие", self.telegram.sent[-1][1])
+
+    async def test_russian_sponsor_gate_contains_russian_buttons(self):
+        self.require_subscription()
+        update = private("/start", OTHER)
+        update["message"]["from"]["language_code"] = "ru"
+        await self.bot.dispatch(update)
+        rows = self.telegram.sent_options[-1]["reply_markup"]["inline_keyboard"]
+        self.assertEqual(rows[1][0]["text"], "✅ Проверить подписку")
+
+    async def test_language_can_be_changed_before_subscribing_without_unlocking(self):
+        self.require_subscription()
+        await self.menu_click("menu:language:ru", OTHER)
+        self.assertIn("Подпишитесь", self.telegram.sent[-1][1])
+        self.assertEqual(self.telegram.edits, [])
+
+    async def test_unsupported_language_cannot_override_preference(self):
+        await self.menu_click("menu:language:ru", OTHER)
+        await self.menu_click("menu:language:fr", OTHER)
+        self.assertEqual(self.store.user_language(OTHER), "ru")
+
+    async def test_other_user_keeps_english_after_russian_selection(self):
+        await self.menu_click("menu:language:ru", OTHER)
+        await self.bot.dispatch(private("/start", OWNER))
+        self.assertIn("Choose what you would like to do", self.telegram.sent[-1][1])
+
+    async def test_channel_notification_uses_channel_owners_selected_language(self):
+        self.store.set_language(OWNER, "ru")
+        await self.bot.dispatch(channel("original post"))
+        self.assertIn("Пост обновлён", self.telegram.sent[-1][1])
+
+    async def test_language_scope_is_reset_after_dispatch(self):
+        await self.menu_click("menu:language:ru", OTHER)
+        self.assertEqual(LANGUAGE.get(), "en")
+
     async def test_owner_start_menu_has_owner_and_public_actions(self):
         await self.bot.dispatch(private("/start"))
         self.assertEqual(
             self.actions(self.telegram.sent_options[-1]["reply_markup"]),
-            {"menu:channels", "menu:usage", "menu:summary", "menu:help", "menu:tags", "menu:archive"},
+            {"menu:channels", "menu:usage", "menu:summary", "menu:help", "menu:tags", "menu:archive", "menu:language"},
         )
 
     async def test_other_user_start_hides_owner_actions(self):
@@ -531,6 +578,17 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         keyboard = self.telegram.sent_options[-1]["reply_markup"]["inline_keyboard"]
         self.assertEqual(
             [button["callback_data"] for button in keyboard[0]], [f"archive:apply:{token}", f"archive:cancel:{token}"]
+        )
+
+    async def test_russian_archive_preview_keeps_exact_token_and_translates_buttons(self):
+        locale = LANGUAGE.set("ru")
+        try:
+            await self.preview()
+        finally:
+            LANGUAGE.reset(locale)
+        buttons = self.telegram.sent_options[-1]["reply_markup"]["inline_keyboard"][0]
+        self.assertEqual(
+            buttons[0], {"text": "✅ Применить теги", "callback_data": f"archive:apply:{self.controller.plan.token}"}
         )
 
     async def test_apply_preserves_native_entity(self):

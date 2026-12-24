@@ -7,9 +7,10 @@ The current database model separates:
 - a chat registry with channel ownership and connection state;
 - an ordered vocabulary of approved tags;
 - a processing ledger for deduplication and daily limits;
-- provider usage and preferences for displayed statistics.
+- provider usage and preferences for displayed statistics;
+- per-user interface language preferences.
 
-The runtime enforces relationships and uses atomic transactions for operations that affect ownership or quotas. SQLite's application identifier and version distinguish the current database from legacy files. An unknown database is refused instead of being reinitialized.
+The runtime enforces relationships and uses atomic transactions for operations that affect ownership or quotas. SQLite's application identifier and version distinguish the current database from legacy files. An unknown database is refused instead of being reinitialized. Existing TGtagger schema v1 databases are upgraded transactionally to v2 by adding only the language preference table; existing chat data, tags and counters stay unchanged. Keep a standalone backup before updating. Roll back to the original runtime with its matching database backup if needed.
 
 ### Import old data
 

@@ -1,5 +1,7 @@
 """Small Telegram inline navigation and plain-language prompts."""
 
+from .i18n import tr
+
 HOME = (
     "🏷 <b>TG Tagger</b>\n\n"
     "Give your posts the right hashtags, without creating a forest of new ones.\n\n"
@@ -45,16 +47,17 @@ def keyboard(*rows):
 
 
 def back():
-    return [button("↩ Main menu", "menu:home")]
+    return [button(tr("↩ Main menu"), "menu:home")]
 
 
 def home_keyboard(owner: bool, statistics: bool):
     rows = [
-        [button("📣 Channels", "menu:channels"), button("📊 Usage", "menu:usage")],
-        [button("📝 Summaries", "menu:summary"), button("❔ Help", "menu:help")],
+        [button(tr("📣 Channels"), "menu:channels"), button(tr("📊 Usage"), "menu:usage")],
+        [button(tr("📝 Summaries"), "menu:summary"), button(tr("❔ Help"), "menu:help")],
+        [button(tr("🌐 Language"), "menu:language")],
     ]
     if owner:
-        rows.append([button("🏷 Manage tags", "menu:tags"), button("🗂 Archive", "menu:archive")])
+        rows.append([button(tr("🏷 Manage tags"), "menu:tags"), button(tr("🗂 Archive"), "menu:archive")])
         if statistics:
-            rows.append([button("📈 Statistics", "menu:stats")])
+            rows.append([button(tr("📈 Statistics"), "menu:stats")])
     return keyboard(*rows)

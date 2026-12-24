@@ -12,7 +12,7 @@ from .tags import validate_tags
 DB_DIRECTORY = ROOT / "db"
 DEFAULT_DATABASE = DB_DIRECTORY / "database.sqlite"
 APPLICATION_ID = 0x48544147  # Stable persisted SQLite identity; retain it across the project rename.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 METRICS = (
     "registered_users",
     "active_users",
@@ -74,7 +74,7 @@ class Store:
             with closing(sqlite3.connect(existing.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as reader:
                 application_id = reader.execute("PRAGMA application_id").fetchone()[0]
                 version = reader.execute("PRAGMA user_version").fetchone()[0]
-                if application_id == APPLICATION_ID and version == SCHEMA_VERSION:
+                if application_id == APPLICATION_ID and version in (1, SCHEMA_VERSION):
                     return
                 legacy = reader.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND lower(name)='schemaversion'"
@@ -105,7 +105,7 @@ class Store:
             raise
 
     def _initialize(self):
-        # Serialization covers both schema detection and creation. No existing file is migrated in place.
+        # Serialize creation and the additive v1 -> v2 preference migration.
         with self._transaction():
             application_id = self.connection.execute("PRAGMA application_id").fetchone()[0]
             version = self.connection.execute("PRAGMA user_version").fetchone()[0]
@@ -115,10 +115,18 @@ class Store:
                     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
                 )
             }
-            if application_id == APPLICATION_ID and version == SCHEMA_VERSION:
+            if application_id == APPLICATION_ID and version in (1, SCHEMA_VERSION):
                 expected = {"chats", "tag_vocabulary", "request_ledger", "provider_events", "metric_preferences"}
                 if not expected <= tables:
                     raise StorageError("TGtagger database layout is incomplete; restore a backup.")
+                if version == 1:
+                    self.connection.execute(
+                        "CREATE TABLE user_languages (user_id INTEGER PRIMARY KEY REFERENCES chats(chat_id), "
+                        "language TEXT NOT NULL CHECK (language IN ('en','ru'))) STRICT"
+                    )
+                    self.connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                elif "user_languages" not in tables:
+                    raise StorageError("TGtagger language preference layout is incomplete; restore a backup.")
                 return
             if tables or application_id or version:
                 if "schemaversion" in tables:
@@ -168,6 +176,19 @@ class Store:
 
     def register_user(self, user_id: int, name: str = "", handle: str = ""):
         self._register(user_id, "private", name, handle)
+
+    def user_language(self, user_id: int) -> str | None:
+        row = self.connection.execute("SELECT language FROM user_languages WHERE user_id=?", (user_id,)).fetchone()
+        return row[0] if row else None
+
+    def set_language(self, user_id: int, language: str, *, initial=False):
+        if language not in ("en", "ru") or self.user(user_id) is None:
+            raise ValueError("Invalid user language")
+        conflict = "DO NOTHING" if initial else "DO UPDATE SET language=excluded.language"
+        self.connection.execute(
+            "INSERT INTO user_languages(user_id, language) VALUES (?,?) ON CONFLICT(user_id) " + conflict,
+            (user_id, language),
+        )
 
     def register_channel(self, channel_id: int, name: str = "", handle: str = ""):
         self._register(channel_id, "channel", name, handle)
