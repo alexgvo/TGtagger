@@ -567,12 +567,15 @@ class Plan:
 
 
 class ArchiveController:
-    def __init__(self, settings, store, telegram, provider, reader, *, clock=time.monotonic, pause=asyncio.sleep):
+    def __init__(
+        self, settings, store, telegram, provider, reader, *, editor=None, clock=time.monotonic, pause=asyncio.sleep
+    ):
         self.settings = settings
         self.store = store
         self.telegram = telegram
         self.provider = provider
         self.reader = reader
+        self.editor = editor
         self.clock = clock
         self.pause = pause
         self.plan: Plan | None = None
@@ -805,6 +808,14 @@ class ArchiveController:
             ),
         )
 
+    async def _edit(self, channel_id: int, post: ArchivePost, edit: ArchiveEdit):
+        try:
+            await self.reader.edit_post(channel_id, post.message_id, edit)
+        except PostTooLongError:
+            if self.editor is None:
+                raise
+            await self.editor.append(channel_id, post.message_id, post.text, edit.tags)
+
     async def apply(self, token: str):
         owner = self.settings.admin_id
         if self._wait_seconds():
@@ -844,7 +855,7 @@ class ArchiveController:
                     skipped += 1
                     details.append(f"#{entry.message_id}" + tr(": Approved tags are no longer available"))
                     continue
-                await self.reader.edit_post(plan.channel_id, entry.message_id, edit)
+                await self._edit(plan.channel_id, post, edit)
                 updated += 1
                 await self.pause(1)
             except ArchiveFloodWaitError as exc:

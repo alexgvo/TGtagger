@@ -31,6 +31,7 @@ async def run(settings: Settings, database_path: Path):
     from .archive import ArchiveController, MTProtoArchive
     from .bot import Bot
     from .content import ContentFetcher, PublicResolver, browser_caption
+    from .editor import Editor
     from .providers import Provider
     from .statistics import Statistics
     from .storage import Store
@@ -51,12 +52,15 @@ async def run(settings: Settings, database_path: Path):
                 provider = Provider(settings, http, store.record_api_usage)
                 content = ContentFetcher(settings, web, browser_caption)
                 reader = MTProtoArchive(settings, store)
-                archive = ArchiveController(settings, store, telegram, provider, reader)
-                bot = Bot(settings, store, telegram, provider, content, archive, Statistics(store, telegram))
+                editor = Editor.configured(settings, store)
+                archive = ArchiveController(settings, store, telegram, provider, reader, editor=editor)
+                bot = Bot(settings, store, telegram, provider, content, archive, Statistics(store, telegram), editor)
                 try:
                     await poll(telegram, bot)
                 finally:
                     await reader.close()
+                    if editor:
+                        await editor.close()
 
 
 def main():
@@ -73,6 +77,11 @@ def main():
         metavar="BACKUP",
         help="Import an offline legacy database backup into a new --database file",
     )
+    parser.add_argument(
+        "--login-editor",
+        action="store_true",
+        help="Log in a dedicated Premium account that tags captions too long for bots",
+    )
     args = parser.parse_args()
     try:
         if args.import_legacy is not None:
@@ -87,6 +96,12 @@ def main():
             return
         settings = load_settings()
         settings.validate_startup()
+        if args.login_editor:
+            from .editor import login
+
+            identity = asyncio.run(login(settings))
+            print(f"Editor account {identity.id} is ready. Restart the bot.")
+            return
         if args.check_config:
             print("Configuration is valid.")
             return

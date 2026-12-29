@@ -27,7 +27,7 @@ TAG_HELP = "<b>/tags</b> — view tags\n<b>/tags set #AI #DevOps #Python</b> —
 
 
 class Bot:
-    def __init__(self, settings, store, telegram, provider, content, archive, statistics=None):
+    def __init__(self, settings, store, telegram, provider, content, archive, statistics=None, editor=None):
         self.settings = settings
         self.store = store
         self.telegram = telegram
@@ -35,6 +35,7 @@ class Bot:
         self.content = content
         self.archive = archive
         self.statistics = statistics
+        self.editor = editor
         self._updates = asyncio.Semaphore(8)
         self.owner_prompt = None
         self.archive_channel = None
@@ -496,12 +497,34 @@ class Bot:
                 try:
                     await self.telegram.edit(chat_id, message_id, **edit)
                 except PostTooLongError as exc:
+                    code = exc.code
                     proposed_tags = filter_new_tags(
                         candidates, current_allowed, text, entities, max_selected=selection_limit
                     )[:tag_limit]
+                    if self.editor and self.settings.is_admin(user_id):
+                        try:
+                            await self.editor.append(chat_id, message_id, text, proposed_tags)
+                        except PostTooLongError as unavailable:
+                            code = unavailable.code
+                        except Exception as failure:  # noqa: BLE001 - outcome unknown; never log or show its payload
+                            log.warning("Editor account edit failed (%s)", type(failure).__name__)
+                            await self.telegram.send(
+                                user_id,
+                                f"EDITOR_FAILED ({type(failure).__name__}): "
+                                + tr("Check the post and add any missing tags manually.")
+                                + "\n"
+                                + tr("Tags to add manually: {tags}").format(tags=" ".join(proposed_tags)),
+                            )
+                            return
+                        else:
+                            await self.telegram.send(
+                                user_id,
+                                tr("Post edited. Tokens used: ") + self._usage_value(usage, user_id) + ".",
+                            )
+                            return
                     await self.telegram.send(
                         user_id,
-                        f"{exc.code}: "
+                        f"{code}: "
                         + tr("Telegram rejected the edit because it is too long. Original unchanged.")
                         + "\n"
                         + tr("Tags to add manually: {tags}").format(tags=" ".join(proposed_tags)),

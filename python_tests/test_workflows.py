@@ -437,6 +437,13 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(edit_requests, [original_caption + "\n\n#AI"])
         self.assertIn("POST_TOO_LONG", notifications[-1])
 
+    async def test_channel_length_rejection_uses_the_editor_account(self):
+        self.telegram.edit = AsyncMock(side_effect=PostTooLongError())
+        self.bot.editor = AsyncMock()
+        await self.bot.dispatch(channel(caption="original"))
+        self.bot.editor.append.assert_awaited_once_with(CHANNEL, 1, "original", ["#AI"])
+        self.assertIn("Post edited", self.telegram.sent[-1][1])
+
     async def test_channel_manual_case_duplicate(self):
         await self.bot.dispatch(channel("original #ai"))
         self.assertEqual(self.telegram.edits, [])
@@ -716,6 +723,14 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         await self.apply()
 
         self.assertEqual(outcomes, [(1, False), (2, True)])
+
+    async def test_archive_length_rejection_uses_the_editor_account(self):
+        self.reader.edit_post = AsyncMock(side_effect=PostTooLongError())
+        self.controller.editor = AsyncMock()
+        await self.preview()
+        await self.apply()
+        self.controller.editor.append.assert_awaited_once_with(CHANNEL, 1, self.reader.post.text, ["#AI"])
+        self.assertIn("Updated: 1.", self.telegram.sent[-1][1])
 
     async def test_apply_preserves_native_entity(self):
         await self.preview()

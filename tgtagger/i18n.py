@@ -116,6 +116,7 @@ RU = {
     ": Approved tags are no longer available": ": утверждённые теги больше недоступны",
     ": Edit failed or could not be verified; stopped": ": правка не выполнена или не подтверждена; остановлено",
     "The AI provider keeps failing. Stopped; continue later from #{id}.": "AI-провайдер несколько раз подряд вернул ошибку. Остановлено; продолжите позже с #{id}.",
+    "Check the post and add any missing tags manually.": "Проверьте пост и добавьте недостающие теги вручную.",
     "✅ Apply tags": "✅ Применить теги",
     "✖ Cancel": "✖ Отменить",
     "No matching active preview.": "Активный просмотр не найден.",
