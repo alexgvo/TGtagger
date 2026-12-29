@@ -143,10 +143,6 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
     def actions(markup):
         return {button["callback_data"] for row in markup["inline_keyboard"] for button in row}
 
-    async def test_welcome_uses_the_display_name_with_space(self):
-        await self.bot.dispatch(private("/start"))
-        self.assertIn("<b>TG Tagger</b>", self.telegram.sent[-1][1])
-
     async def test_russian_telegram_locale_selects_russian_welcome(self):
         update = private("/start", OTHER)
         update["message"]["from"]["language_code"] = "ru-RU"
@@ -266,6 +262,13 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         await self.bot.dispatch(private("48 57"))
         self.assertEqual(self.bot.archive.calls[-1]["text"], f"/archive preview {CHANNEL} 48 57")
 
+    async def test_bare_range_after_leaving_the_menu_goes_to_archive_not_ai(self):
+        self.bot.settings = replace(self.settings, archive_api_id=1, archive_api_hash="dummy")
+        await self.bot.dispatch(private("30 39"))
+        self.assertEqual(
+            (self.provider.calls, self.bot.archive.calls[-1]["text"]), ([], f"/archive preview {CHANNEL} 30 39")
+        )
+
     async def test_archive_menu_accepts_longer_range(self):
         self.bot.settings = replace(self.settings, archive_api_id=1, archive_api_hash="dummy")
         await self.menu_click(f"menu:archive_channel:{CHANNEL}")
@@ -358,6 +361,13 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         connected = self.store.connect_channel(OWNER, second_channel)
 
         self.assertTrue(connected)
+
+    async def test_no_summary_is_requested_when_channel_post_already_has_the_tag(self):
+        self.store.toggle_summary(OWNER, CHANNEL)
+        self.content.links = [LinkContent("a" * 100, True, "article")]
+        self.provider.summarize = AsyncMock()
+        await self.bot.dispatch(channel("original #AI"))
+        self.provider.summarize.assert_not_awaited()
 
     async def test_nonowner_cannot_set_tags(self):
         await self.bot.dispatch(private("/tags clear", OTHER))
@@ -795,6 +805,19 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(message_id=message_id):
                 self.assertIn(f"#{message_id}: {reason}", report)
+
+    async def test_repeated_provider_failures_pause_at_first_failure(self):
+        self.reader.read_posts = AsyncMock(side_effect=lambda _, ids: archive_posts(ids))
+        self.provider.candidates = None
+        await self.controller.handle(private(f"/archive preview {CHANNEL} 5 20")["message"])
+        button = self.telegram.sent_options[-1]["reply_markup"]["inline_keyboard"][0][0]
+        self.assertEqual((len(self.provider.calls), button["callback_data"]), (3, f"archive:next:{CHANNEL}:5:20"))
+
+    async def test_successful_empty_answers_reset_the_failure_streak(self):
+        self.reader.read_posts = AsyncMock(side_effect=lambda _, ids: archive_posts(ids))
+        self.provider.generate_tags = AsyncMock(side_effect=[None, [], None, [], None, []])
+        await self.controller.handle(private(f"/archive preview {CHANNEL} 1 6")["message"])
+        self.assertEqual(self.provider.generate_tags.await_count, 6)
 
     async def test_no_new_relevant_candidates_reported(self):
         self.store.replace_allowed_tags(["AI", "Python"])

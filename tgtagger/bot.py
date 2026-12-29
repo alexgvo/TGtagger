@@ -37,6 +37,7 @@ class Bot:
         self.statistics = statistics
         self._updates = asyncio.Semaphore(8)
         self.owner_prompt = None
+        self.archive_channel = None
 
     def _update_language(self, update):
         if post := update.get("channel_post"):
@@ -172,6 +173,20 @@ class Bot:
             tr("Confirm the clear action using its button, or cancel."),
             reply_markup=menu.keyboard(menu.back()),
         )
+        return True
+
+    async def _archive_range(self, message):
+        """Treat a bare pair of IDs from the owner as the next archive range, not as text to tag."""
+        ids = message.get("text") or ""
+        if not self.settings.archive_enabled or not re.fullmatch(r"\s*[0-9]+\s+[0-9]+\s*", ids):
+            return False
+        channels = [row["channel_id"] for row in self.store.user_channels(message["from"]["id"], active_only=True)]
+        channel_id = self.archive_channel if self.archive_channel in channels else None
+        if channel_id is None and len(channels) == 1:
+            channel_id = channels[0]
+        if channel_id is None:
+            return False
+        await self.archive.handle(dict(message, text=f"/archive preview {channel_id} {ids}"))
         return True
 
     def _usage_value(self, usage, user_id):
@@ -341,7 +356,9 @@ class Bot:
         elif command:
             await self.telegram.send(user_id, tr("Unknown command. Use /commands."))
         else:
-            if user_id == self.settings.admin_id and await self._owner_input(message):
+            if user_id == self.settings.admin_id and (
+                await self._owner_input(message) or await self._archive_range(message)
+            ):
                 return
             await self.tag_message(message, user_id)
 
@@ -444,8 +461,13 @@ class Bot:
             if candidates is None:
                 await self.telegram.send(user_id, tr("Tag generation failed. Original unchanged."))
                 return
-            tags = filter_tags(candidates, self.store.get_allowed_tags(), max_selected=selection_limit)[:tag_limit]
-            if not tags:
+            # Do not pay for a summary when there is nothing to add.
+            if channel and not filter_new_tags(
+                candidates, self.store.get_allowed_tags(), text, entities, max_selected=selection_limit
+            ):
+                await self.telegram.send(user_id, tr("No new matching tags. Original unchanged."))
+                return
+            if not filter_tags(candidates, self.store.get_allowed_tags(), max_selected=selection_limit):
                 await self.telegram.send(user_id, tr("No matching allowed tags. Original unchanged."))
                 return
             actor = self.store.channel(chat_id) if channel else self.store.user(chat_id)
@@ -458,9 +480,7 @@ class Bot:
                 and links[0].summarizable
                 and len(links[0].content) >= 100
             ):
-                generated = await self.provider.summarize(
-                    links[0].content, links[0].source, "caption" if caption else "text"
-                )
+                generated = await self.provider.summarize(links[0].content)
                 if isinstance(generated, str):
                     summary = tr("AI-generated summary (check important info): ") + strip_generated_markers(generated)
             # Never trust the stale allowlist or ownership after a provider call.
@@ -511,12 +531,6 @@ class Bot:
                     await self.telegram.delete(user_id, progress["message_id"])
                 except TelegramError:
                     log.warning("Progress notification cleanup failed")
-
-    async def tokens(self, user_id):
-        await self._send_menu(user_id, "usage")
-
-    async def channels(self, user_id):
-        await self._send_menu(user_id, "channels")
 
     def summary_menu(self, user_id, offset=0):
         channels, has_next = self._channel_page(user_id, offset)
@@ -574,6 +588,7 @@ class Bot:
             ):
                 return False
             self._set_prompt("archive", channel_id)
+            self.archive_channel = channel_id
             screen = tr(menu.ARCHIVE_INPUT), menu.keyboard([menu.button(tr("↩ Archive"), "menu:archive")], menu.back())
         elif owner and page == "stats" and self.statistics:
             self.owner_prompt = None

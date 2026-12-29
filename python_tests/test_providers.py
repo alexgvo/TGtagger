@@ -1,6 +1,7 @@
 import json
 import unittest
 from dataclasses import replace
+from unittest.mock import AsyncMock
 
 import httpx
 
@@ -101,7 +102,7 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(lambda _: httpx.Response(200, json=response))
         ) as client:
-            result = await Provider(Settings(gemini_keys=("key",)), client, lambda _: None).summarize("text", "article")
+            result = await Provider(Settings(gemini_keys=("key",)), client, lambda _: None).summarize("text")
         self.assertEqual(result, "Summary")
 
 
@@ -171,8 +172,24 @@ class GeminiContractTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(503)
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            await Provider(Settings(gemini_keys=("key",)), client, lambda _: None).generate_tags("text", [], ["#AI"])
+            await Provider(Settings(gemini_keys=("key",)), client, lambda _: None, pause=AsyncMock()).generate_tags(
+                "text", [], ["#AI"]
+            )
         self.assertEqual(len(calls), 2)
+
+    async def test_gemini_rate_limit_waits_as_requested_unless_daily_quota_is_spent(self):
+        for quota, expected in (("PerMinute", [(36.0,)]), ("PerDay", [])):
+            with self.subTest(quota=quota):
+                pause = AsyncMock()
+                details = [{"violations": [{"quotaId": f"Requests{quota}"}]}, {"retryDelay": "36s"}]
+                transport = httpx.MockTransport(
+                    lambda _, details=details: httpx.Response(429, json={"error": {"details": details}})
+                )
+                async with httpx.AsyncClient(transport=transport) as client:
+                    await Provider(Settings(gemini_keys=("key",)), client, lambda _: None, pause=pause).generate_tags(
+                        "text", [], ["#AI"]
+                    )
+                self.assertEqual([call.args for call in pause.await_args_list], expected)
 
     async def test_auth_failure_no_retry(self):
         calls = []
