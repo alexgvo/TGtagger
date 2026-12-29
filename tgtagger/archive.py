@@ -24,6 +24,7 @@ PREVIEW_PAGE_SIZE = 100
 PREVIEW_WORK_SECONDS = 90
 PLAN_LIFETIME = 600
 MAX_PROVIDER_FAILURES = 3
+MAX_REJECTED_EDITS = 3
 CHANNEL_OFFSET = 10**12
 HELP = (
     "<b>Archive tagging</b>\n"
@@ -194,6 +195,21 @@ def unsupported_detail(post: ArchivePost) -> str:
     if post.unsupported:
         return post.unsupported
     return ", ".join(sorted({type(item).__name__ for item in (post.reply_markup, *post.entities) if item is not None}))
+
+
+def error_name(exc: BaseException) -> str:
+    """Name a failure by class and Telegram's error code, never by free-form payload."""
+    code = getattr(exc, "message", None)
+    name = type(exc).__name__
+    return f"{name}: {code}" if isinstance(code, str) and re.fullmatch(r"[A-Z0-9_]+", code) else name
+
+
+class ArchiveEditRejectedError(RuntimeError):
+    """Telegram refused the edit request itself, so the post is unchanged."""
+
+    def __init__(self, detail: str):
+        self.detail = detail
+        super().__init__(f"Telegram rejected the archive edit: {detail}")
 
 
 class ArchiveVerificationError(RuntimeError):
@@ -500,7 +516,7 @@ class MTProtoArchive:
         return posts
 
     async def edit_post(self, channel_id: int, message_id: int, edit: ArchiveEdit):
-        from telethon.errors import MediaCaptionTooLongError, MessageTooLongError
+        from telethon.errors import BadRequestError, MediaCaptionTooLongError, MessageTooLongError
         from telethon.tl.functions.messages import EditMessageRequest
         from telethon.tl.types import InputMediaWebPage
 
@@ -537,6 +553,8 @@ class MTProtoArchive:
             )
         except (MediaCaptionTooLongError, MessageTooLongError):
             raise PostTooLongError() from None
+        except BadRequestError as exc:
+            raise ArchiveEditRejectedError(error_name(exc)) from None
         if preview is not None:
             try:
                 current = next(
@@ -810,7 +828,12 @@ class ArchiveController:
 
     async def _edit(self, channel_id: int, post: ArchivePost, edit: ArchiveEdit):
         try:
-            await self.reader.edit_post(channel_id, post.message_id, edit)
+            try:
+                await self.reader.edit_post(channel_id, post.message_id, edit)
+            except ArchiveEditRejectedError:
+                # Nothing changed, and a link preview that was not ready yet may be available now.
+                await self.pause(3)
+                await self.reader.edit_post(channel_id, post.message_id, edit)
         except PostTooLongError:
             if self.editor is None:
                 raise
@@ -826,7 +849,7 @@ class ArchiveController:
             await self.telegram.send(owner, tr("No matching active preview. Create a new preview."))
             return
         self.plan = None
-        updated = skipped = failed = 0
+        updated = skipped = failed = rejected_streak = 0
         stopped = False
         flood_wait = False
         deferred = False
@@ -857,6 +880,7 @@ class ArchiveController:
                     continue
                 await self._edit(plan.channel_id, post, edit)
                 updated += 1
+                rejected_streak = 0
                 await self.pause(1)
             except ArchiveFloodWaitError as exc:
                 self._record_flood_wait(exc)
@@ -884,10 +908,25 @@ class ArchiveController:
                     + tr("Tags to add manually: {tags}").format(tags=" ".join(entry.tags))
                 )
                 continue
-            except Exception as exc:  # noqa: BLE001 - isolate an external operation, without logging its payload
-                log.warning("Archive edit failed (%s)", type(exc).__name__)
+            except ArchiveEditRejectedError as exc:
+                log.warning("Archive edit rejected (%s)", exc.detail)
                 failed += 1
-                detail = getattr(exc, "detail", type(exc).__name__)
+                rejected_streak += 1
+                details.append(
+                    f"#{entry.message_id}: {exc.detail}: "
+                    + tr("Telegram rejected the edit. Original unchanged.")
+                    + "\n"
+                    + tr("Tags to add manually: {tags}").format(tags=" ".join(entry.tags))
+                )
+                # Repeated refusals point at the channel or account rather than at one post.
+                if rejected_streak >= MAX_REJECTED_EDITS:
+                    stopped = True
+                    break
+                continue
+            except Exception as exc:  # noqa: BLE001 - isolate an external operation, without logging its payload
+                detail = getattr(exc, "detail", None) or error_name(exc)
+                log.warning("Archive edit failed (%s)", detail)
+                failed += 1
                 details.append(
                     f"#{entry.message_id}" + tr(": Edit failed or could not be verified; stopped") + f" ({detail})"
                 )

@@ -109,7 +109,10 @@ class Editor(MTProtoArchive):
         except ValueError:
             # A new session learns channel access hashes from its own chat list.
             await archive_rpc(asyncio.wait_for(client.get_dialogs(), 30))
-            peer = await archive_rpc(client.get_input_entity(target))
+            try:
+                peer = await archive_rpc(client.get_input_entity(target))
+            except ValueError:
+                raise EditorUnavailableError("channel not in editor account") from None
         response = await archive_rpc(asyncio.wait_for(client(GetParticipantRequest(peer, InputPeerSelf())), 15))
         participant = response.participant
         if not (isinstance(participant, ChannelParticipantAdmin) and participant.admin_rights.edit_messages is True):

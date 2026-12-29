@@ -2,6 +2,7 @@ import unittest
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+from telethon.errors import rpc_message_to_error
 from telethon.tl.functions.channels import GetChannelsRequest, GetMessagesRequest, GetParticipantRequest
 from telethon.tl.functions.messages import EditMessageRequest
 from telethon.tl.types import (
@@ -21,11 +22,20 @@ from telethon.tl.types import (
     MessageMediaWebPage,
     PeerChannel,
     ReplyInlineMarkup,
+    RpcError,
     WebPage,
     WebPageEmpty,
 )
 
-from tgtagger.archive import MTProtoArchive, build_edit, can_tag, entity_changes, precheck, valid_preview_url
+from tgtagger.archive import (
+    MTProtoArchive,
+    build_edit,
+    can_tag,
+    entity_changes,
+    error_name,
+    precheck,
+    valid_preview_url,
+)
 from tgtagger.config import Settings
 from tgtagger.storage import Store
 
@@ -250,5 +260,7 @@ class EntityVerificationTest(unittest.TestCase):
         bold, link = MessageEntityBold(0, 4), MessageEntityUrl(5, 10)
         tag = MessageEntityHashtag(17, 3)
         self.assertEqual(entity_changes((bold, tag), (tag, link, bold)), "")
+        error = rpc_message_to_error(RpcError(400, "WEBPAGE_NOT_FOUND"), None)
+        self.assertEqual(error_name(error), "BadRequestError: WEBPAGE_NOT_FOUND")
         self.assertEqual(entity_changes((bold, tag), (tag,)), "-MessageEntityBold")
         self.assertEqual(entity_changes((tag,), (tag, bold)), "+MessageEntityBold")
