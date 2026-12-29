@@ -16,6 +16,8 @@ from telethon.tl.types import (
     KeyboardInlineButtonRow,
     Message,
     MessageEntityBold,
+    MessageEntityHashtag,
+    MessageEntityUrl,
     MessageMediaWebPage,
     PeerChannel,
     ReplyInlineMarkup,
@@ -23,7 +25,7 @@ from telethon.tl.types import (
     WebPageEmpty,
 )
 
-from tgtagger.archive import MTProtoArchive, build_edit, can_tag, precheck, valid_preview_url
+from tgtagger.archive import MTProtoArchive, build_edit, can_tag, entity_changes, precheck, valid_preview_url
 from tgtagger.config import Settings
 from tgtagger.storage import Store
 
@@ -241,3 +243,12 @@ class ArchiveTransportTests(unittest.IsolatedAsyncioTestCase):
             (request.id, request.message, request.entities[0], request.media),
             (1, "original\n\n#AI", MessageEntityBold(0, 8), None),
         )
+
+
+class EntityVerificationTest(unittest.TestCase):
+    def test_order_and_automatic_entities_are_accepted_but_lost_formatting_is_named(self):
+        bold, link = MessageEntityBold(0, 4), MessageEntityUrl(5, 10)
+        tag = MessageEntityHashtag(17, 3)
+        self.assertEqual(entity_changes((bold, tag), (tag, link, bold)), "")
+        self.assertEqual(entity_changes((bold, tag), (tag,)), "-MessageEntityBold")
+        self.assertEqual(entity_changes((tag,), (tag, bold)), "+MessageEntityBold")

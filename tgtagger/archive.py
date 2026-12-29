@@ -202,6 +202,33 @@ class ArchiveVerificationError(RuntimeError):
         super().__init__(f"Archive preview edit could not be verified: {detail}")
 
 
+# Telegram derives these from the text itself, so it may add them to an accepted edit.
+AUTOMATIC_ENTITIES = {
+    "MessageEntityUrl",
+    "MessageEntityEmail",
+    "MessageEntityPhone",
+    "MessageEntityMention",
+    "MessageEntityHashtag",
+    "MessageEntityBotCommand",
+    "MessageEntityCashtag",
+    "MessageEntityBankCard",
+}
+
+
+def entity_changes(expected: tuple, current: tuple) -> str:
+    """Name lost or unexpected formatting by Telegram type; order is not significant."""
+    extra = list(current)
+    lost = []
+    for entity in expected:
+        if entity in extra:
+            extra.remove(entity)
+        else:
+            lost.append(entity)
+    changes = [f"-{type(entity).__name__}" for entity in lost]
+    changes += [f"+{name}" for entity in extra if (name := type(entity).__name__) not in AUTOMATIC_ENTITIES]
+    return " ".join(sorted(set(changes)))
+
+
 def preview_mismatch(current: ArchivePost | None, edit: ArchiveEdit) -> str:
     """Name the parts that differ after an accepted edit; empty when verified."""
     if current is None:
@@ -209,14 +236,17 @@ def preview_mismatch(current: ArchivePost | None, edit: ArchiveEdit) -> str:
     before, after = edit.preview, current.preview
     lost = after is None and (before.explicit or before.url)
     changed = after is not None and before.explicit and after.options() != before.options()
+    entities = entity_changes(edit.entities, current.entities)
     checks = {
         "preview": lost or changed,
         "text": current.text != edit.text,
-        "entities": current.entities != edit.entities,
+        "entities": bool(entities),
         "buttons": current.reply_markup != edit.reply_markup,
         "position": current.invert_media != edit.invert_media,
     }
-    return ", ".join(name for name, different in checks.items() if different)
+    return ", ".join(
+        f"entities ({entities})" if name == "entities" else name for name, different in checks.items() if different
+    )
 
 
 def existing_tag_entities(post: ArchivePost) -> list[dict]:
