@@ -2,16 +2,17 @@
 
 from typing import Any
 
-from .tags import filter_new_tags, utf16_length
+from .tags import MAX_SELECTED_TAGS, filter_new_tags, utf16_length
 
 
 def append_tags(
-    post: dict[str, Any], candidates: list[str], allowlist: list[str], limit: int, summary: str = ""
+    post: dict[str, Any], candidates: list[str], allowlist: list[str], limit: int | None, summary: str = ""
 ) -> dict[str, Any] | None:
     caption = not bool(post.get("text"))
     text = post.get("caption" if caption else "text", "")
     entities = post.get("caption_entities" if caption else "entities", [])
-    tags = filter_new_tags(candidates, allowlist, text, entities)[:limit]
+    maximum = None if limit is None else MAX_SELECTED_TAGS
+    tags = filter_new_tags(candidates, allowlist, text, entities, max_selected=maximum)[:limit]
     if not tags:
         return None
     added_entities = []

@@ -63,7 +63,7 @@ class FakeProvider:
         self.candidates = ["AI", "unsupported"]
         self.on_generate = None
 
-    async def generate_tags(self, text, links, allowed):
+    async def generate_tags(self, text, links, allowed, *, max_selected=15):
         self.calls.append(text)
         if self.on_generate:
             self.on_generate()
@@ -266,11 +266,11 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         await self.bot.dispatch(private("48 57"))
         self.assertEqual(self.bot.archive.calls[-1]["text"], f"/archive preview {CHANNEL} 48 57")
 
-    async def test_archive_range_rejects_more_than_ten_ids(self):
+    async def test_archive_menu_accepts_longer_range(self):
         self.bot.settings = replace(self.settings, archive_api_id=1, archive_api_hash="dummy")
         await self.menu_click(f"menu:archive_channel:{CHANNEL}")
         await self.bot.dispatch(private("48 58"))
-        self.assertEqual(self.bot.archive.calls, [])
+        self.assertEqual(self.bot.archive.calls[-1]["text"], f"/archive preview {CHANNEL} 48 58")
 
     async def test_owner_set_tags(self):
         await self.bot.dispatch(private("/tags set #Python #DevOps"))
@@ -303,10 +303,61 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.provider.calls), 1)
 
     async def test_quota_prevents_provider_call(self):
+        self.store.disconnect_channel(OWNER, CHANNEL)
+        self.store.connect_channel(OTHER, CHANNEL)
         for index in range(100, 100 + self.settings.daily_rate_limit):
             self.store.reserve_channel(CHANNEL, index)
         await self.bot.dispatch(channel("text"))
         self.assertEqual(self.provider.calls, [])
+
+    async def test_admin_can_exceed_daily_quota(self):
+        self.store.settings = replace(self.settings, daily_rate_limit=1)
+        self.store.reserve_user(OWNER, 10)
+        self.store.reserve_channel(CHANNEL, 10)
+
+        next_private = self.store.reserve_user(OWNER, 11)
+        next_channel = self.store.reserve_channel(CHANNEL, 11)
+        next_archive = self.store.reserve_archive(CHANNEL, OWNER, 12)
+        accepted = (next_private is not None, next_channel is not None, next_archive)
+
+        self.assertEqual(accepted, (True, True, True))
+
+    async def test_admin_can_use_more_than_configured_tag_count(self):
+        relevant_tags = [
+            "#Python",
+            "#Software",
+            "#Testing",
+            "#Automation",
+            "#Quality",
+            "#Engineering",
+            "#Development",
+            "#Architecture",
+            "#Backend",
+            "#Frontend",
+            "#DevOps",
+            "#Security",
+            "#Data",
+            "#Cloud",
+            "#Performance",
+            "#AI",
+        ]
+        self.store.replace_allowed_tags(relevant_tags)
+        self.provider.candidates = relevant_tags
+        original_post = "Software engineering and the tools we use"
+        expected_post = original_post + "\n\n" + " ".join(relevant_tags)
+
+        await self.bot.dispatch(channel(original_post))
+        edited_post = self.telegram.edits[0][2]
+
+        self.assertEqual(edited_post, expected_post)
+
+    async def test_admin_can_connect_more_than_configured_channels(self):
+        second_channel = CHANNEL - 1
+        self.store.register_channel(second_channel, "Engineering news")
+
+        connected = self.store.connect_channel(OWNER, second_channel)
+
+        self.assertTrue(connected)
 
     async def test_nonowner_cannot_set_tags(self):
         await self.bot.dispatch(private("/tags clear", OTHER))
@@ -549,6 +600,10 @@ class ContentTests(unittest.TestCase):
         self.assertEqual(result["entities"][-1], {"type": "hashtag", "offset": 7, "length": 3})
 
 
+def archive_posts(message_ids):
+    return [ArchivePost(CHANNEL, message_id, "AI engineering news", "text", ()) for message_id in message_ids]
+
+
 class FakeReader:
     def __init__(self):
         self.post = ArchivePost(CHANNEL, 1, "😀 original", "text", (MessageEntityBold(3, 8),))
@@ -594,6 +649,22 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
     async def apply(self):
         token = self.controller.plan.token
         await self.controller.handle(private(f"/archive apply {token}")["message"])
+
+    async def test_admin_can_preview_twice_without_cooldown(self):
+        original_post = self.reader.post.text
+        await self.preview()
+        await self.preview()
+
+        self.assertEqual(self.provider.calls, [original_post, original_post])
+
+    async def test_admin_can_preview_more_than_ten_posts(self):
+        message_ids = list(range(1, 13))
+        self.reader.read_posts = AsyncMock(return_value=archive_posts(message_ids))
+
+        await self.controller.handle(private(f"/archive preview {CHANNEL} 1 12")["message"])
+        planned_ids = [entry.message_id for entry in self.controller.plan.entries]
+
+        self.assertEqual(planned_ids, message_ids)
 
     async def test_preview_not_editing(self):
         await self.preview()
@@ -725,18 +796,6 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(message_id=message_id):
                 self.assertIn(f"#{message_id}: {reason}", report)
 
-    async def test_preview_quota_skip_and_still_reports_other_ids(self):
-        for message_id in range(1, self.settings.daily_rate_limit + 1):
-            self.store.reserve_archive(CHANNEL, OWNER, message_id)
-        self.reader.read_posts = AsyncMock(
-            return_value=[
-                ArchivePost(CHANNEL, 1, "ordinary", "text", ()),
-                ArchivePost(CHANNEL, 2, "", "text", ()),
-            ]
-        )
-        await self.controller.handle(private(f"/archive preview {CHANNEL} 1 2")["message"])
-        self.assertIn("#1: Daily channel request limit reached", self.telegram.sent[-1][1])
-
     async def test_no_new_relevant_candidates_reported(self):
         self.store.replace_allowed_tags(["AI", "Python"])
         self.reader.post = ArchivePost(CHANNEL, 1, "already #AI", "text", ())
@@ -748,8 +807,8 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         await self.apply()
         self.assertEqual(self.store.usage(CHANNEL, channel=True), 1)
 
-    def test_range_excessive(self):
-        self.assertIsNone(parse_range(["preview", str(CHANNEL), "1", "11"]))
+    def test_range_rejects_invalid_telegram_message_id(self):
+        self.assertIsNone(parse_range(["preview", str(CHANNEL), "1", "2147483648"]))
 
     def test_caption_supported(self):
         post = ArchivePost(CHANNEL, 1, "caption", "caption", ())

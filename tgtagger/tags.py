@@ -73,7 +73,9 @@ def parse_tags(text: str) -> list[str]:
     return validate_tags(values)
 
 
-def filter_tags(candidates: object, allowed_tags: list[str]) -> list[str]:
+def filter_tags(
+    candidates: object, allowed_tags: list[str], *, max_selected: int | None = MAX_SELECTED_TAGS
+) -> list[str]:
     if not isinstance(candidates, list):
         return []
     allowed = {_key(tag): tag for tag in validate_tags(allowed_tags)}
@@ -82,7 +84,7 @@ def filter_tags(candidates: object, allowed_tags: list[str]) -> list[str]:
         tag = _normalize_tag(candidate)
         if tag and (key := _key(tag)) in allowed:
             selected.setdefault(key, allowed[key])
-    return list(selected.values())[:MAX_SELECTED_TAGS]
+    return list(selected.values())[:max_selected]
 
 
 def _text_hashtags(text: str):
@@ -96,7 +98,12 @@ def _text_hashtags(text: str):
 
 
 def filter_new_tags(
-    candidates: object, allowed_tags: list[str], text: str, entities: list[Mapping[str, Any]] | None = None
+    candidates: object,
+    allowed_tags: list[str],
+    text: str,
+    entities: list[Mapping[str, Any]] | None = None,
+    *,
+    max_selected: int | None = MAX_SELECTED_TAGS,
 ) -> list[str]:
     detected = list(_text_hashtags(text))
     for entity in entities or []:
@@ -107,7 +114,9 @@ def filter_new_tags(
         ):
             detected.append(utf16_slice(text, entity["offset"], entity["length"]))
     existing = {_key(tag) for item in detected if (tag := _normalize_tag(item))}
-    return [tag for tag in filter_tags(candidates, allowed_tags) if _key(tag) not in existing]
+    return [
+        tag for tag in filter_tags(candidates, allowed_tags, max_selected=max_selected) if _key(tag) not in existing
+    ]
 
 
 def strip_generated_markers(summary: str) -> str:

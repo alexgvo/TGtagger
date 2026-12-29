@@ -12,6 +12,7 @@ from .channel_posts import append_tags
 from .content import extract_urls
 from .i18n import LANGUAGE, SUPPORTED, from_telegram, tr
 from .tags import (
+    MAX_SELECTED_TAGS,
     TagValidationError,
     filter_new_tags,
     filter_tags,
@@ -173,20 +174,45 @@ class Bot:
         )
         return True
 
-    def usage_text(self, user_id):
+    def _usage_value(self, usage, user_id):
+        if self.settings.is_admin(user_id):
+            return str(usage) + tr(" (unlimited)")
+        return f"{usage}/{self.settings.daily_rate_limit}"
+
+    def _channel_page(self, user_id, offset, *, active_only=False):
+        if not self.settings.is_admin(user_id):
+            return self.store.user_channels(user_id, active_only=active_only), False
+        rows = self.store.user_channels(
+            user_id, limit=menu.CHANNEL_PAGE_SIZE + 1, offset=offset, active_only=active_only
+        )
+        return rows[: menu.CHANNEL_PAGE_SIZE], len(rows) > menu.CHANNEL_PAGE_SIZE
+
+    def usage_text(self, user_id, channels=None):
+        if channels is None:
+            channels = self.store.user_channels(user_id)
         lines = [
             tr("📊 <b>Daily usage</b>\nReset: 00:00 UTC.\nChat: ")
-            + f"{self.store.usage(user_id)}/{self.settings.daily_rate_limit}"
+            + self._usage_value(self.store.usage(user_id), user_id)
         ]
-        lines.extend(
-            f"{escape(row['channel_name'])}: {self.store.usage(row['channel_id'], channel=True)}/{self.settings.daily_rate_limit}"
-            for row in self.store.user_channels(user_id)
-        )
+        for row in channels:
+            usage = self.store.usage(row["channel_id"], channel=True)
+            lines.append(f"{escape(row['channel_name'])}: {self._usage_value(usage, user_id)}")
         return "\n".join(lines)
 
     def menu_screen(self, user_id, page):
         home = menu.keyboard(menu.back())
-        owner = user_id == self.settings.admin_id
+        owner = self.settings.is_admin(user_id)
+        offset = 0
+        if ":" in page:
+            page, raw_offset = page.split(":", 1)
+            if not owner or page not in ("channels", "usage", "summary", "archive") or not raw_offset.isdecimal():
+                return None
+            try:
+                offset = int(raw_offset)
+            except ValueError:
+                return None
+            if offset > 2147483647:
+                return None
         if page == "home":
             return tr(menu.HOME), menu.home_keyboard(owner, bool(self.statistics))
         if page == "language":
@@ -196,21 +222,26 @@ class Bot:
         if page == "help":
             return tr(menu.HELP), home
         if page == "usage":
-            return self.usage_text(user_id), home
+            rows, has_next = self._channel_page(user_id, offset)
+            return self.usage_text(user_id, rows), menu.keyboard(*menu.pagination(page, offset, has_next), menu.back())
         if page == "connect":
             return tr(menu.CONNECT), menu.keyboard([menu.button(tr("↩ Channels"), "menu:channels")], menu.back())
         if page == "channels":
-            rows = self.store.user_channels(user_id)
+            rows, has_next = self._channel_page(user_id, offset)
             channels = "\n".join(
                 f"• {escape(row['channel_name'] or str(row['channel_id']))}: <code>{row['channel_id']}</code>"
                 for row in rows
             )
             return (
                 tr("📣 <b>Connected channels</b>\n") + (channels or tr("No connected channels yet.")),
-                menu.keyboard([menu.button(tr("➕ Connect or disconnect"), "menu:connect")], menu.back()),
+                menu.keyboard(
+                    [menu.button(tr("➕ Connect or disconnect"), "menu:connect")],
+                    *menu.pagination(page, offset, has_next),
+                    menu.back(),
+                ),
             )
         if page == "summary":
-            return self.summary_menu(user_id)
+            return self.summary_menu(user_id, offset)
         if not owner:
             return None
         if page == "tags":
@@ -226,7 +257,7 @@ class Bot:
         if page == "archive":
             if not self.settings.archive_enabled:
                 return tr("🗂 <b>Archive</b>\nArchive tagging is not configured."), home
-            channels = [row for row in self.store.user_channels(user_id) if row["is_active"]]
+            channels, has_next = self._channel_page(user_id, offset, active_only=True)
             rows = [
                 [
                     menu.button(
@@ -240,7 +271,7 @@ class Bot:
             )
             if not rows:
                 text += tr("\nNo active channels connected.")
-            return text, menu.keyboard(*rows, menu.back())
+            return text, menu.keyboard(*rows, *menu.pagination(page, offset, has_next), menu.back())
         return None
 
     async def _send_menu(self, user_id, page):
@@ -378,7 +409,9 @@ class Bot:
 
     async def tag_message(self, message: dict, user_id: int, *, channel=False):
         allowed = self.store.get_allowed_tags()
-        if not allowed or not self.settings.max_tags_per_post:
+        tag_limit = self.settings.tag_limit(user_id)
+        selection_limit = None if tag_limit is None else MAX_SELECTED_TAGS
+        if not allowed or tag_limit == 0:
             await self.telegram.send(user_id, tr("Automatic tagging is disabled. No allowed tags are configured."))
             return
         chat_id = message["chat"]["id"]
@@ -407,11 +440,11 @@ class Bot:
                 await self.telegram.send(user_id, tr("Unable to retrieve content from the link. Original unchanged."))
                 return
             provider_started = True
-            candidates = await self.provider.generate_tags(text, links, allowed)
+            candidates = await self.provider.generate_tags(text, links, allowed, max_selected=selection_limit)
             if candidates is None:
                 await self.telegram.send(user_id, tr("Tag generation failed. Original unchanged."))
                 return
-            tags = filter_tags(candidates, self.store.get_allowed_tags())[: self.settings.max_tags_per_post]
+            tags = filter_tags(candidates, self.store.get_allowed_tags(), max_selected=selection_limit)[:tag_limit]
             if not tags:
                 await self.telegram.send(user_id, tr("No matching allowed tags. Original unchanged."))
                 return
@@ -436,16 +469,16 @@ class Bot:
             if channel:
                 if self.store.channel_owner(chat_id) != user_id:
                     return
-                edit = append_tags(message, candidates, current_allowed, self.settings.max_tags_per_post, summary)
+                edit = append_tags(message, candidates, current_allowed, tag_limit, summary)
                 if not edit:
                     await self.telegram.send(user_id, tr("No new matching tags. Original unchanged."))
                     return
                 try:
                     await self.telegram.edit(chat_id, message_id, **edit)
                 except PostTooLongError as exc:
-                    proposed_tags = filter_new_tags(candidates, current_allowed, text, entities)[
-                        : self.settings.max_tags_per_post
-                    ]
+                    proposed_tags = filter_new_tags(
+                        candidates, current_allowed, text, entities, max_selected=selection_limit
+                    )[:tag_limit]
                     await self.telegram.send(
                         user_id,
                         f"{exc.code}: "
@@ -454,18 +487,19 @@ class Bot:
                         + tr("Tags to add manually: {tags}").format(tags=" ".join(proposed_tags)),
                     )
                     return
-                notice = tr("Post edited. Tokens used: ") + f"{usage}/{self.settings.daily_rate_limit}."
+                notice = tr("Post edited. Tokens used: ") + self._usage_value(usage, user_id) + "."
             else:
-                tags = filter_tags(candidates, current_allowed)[: self.settings.max_tags_per_post]
+                tags = filter_tags(candidates, current_allowed, max_selected=selection_limit)[:tag_limit]
                 if not tags:
                     await self.telegram.send(user_id, tr("No matching allowed tags. Original unchanged."))
                     return
-                notice = (
-                    " ".join(tags)
-                    + ("\n\n" + escape(summary[:3000]) if summary else "")
-                    + tr("\n\nTokens used: ")
-                    + f"{usage}/{self.settings.daily_rate_limit}."
-                )
+                notice = " ".join(tags)
+                usage_notice = tr("Tokens used: ") + self._usage_value(usage, user_id) + "."
+                if self.settings.is_admin(user_id):
+                    summary_lines = menu.escaped_text_pages(summary[:3000])
+                    await menu.send_report(self.telegram, user_id, notice, summary_lines, usage_notice)
+                    return
+                notice += ("\n\n" + escape(summary[:3000]) if summary else "") + "\n\n" + usage_notice
             await self.telegram.send(user_id, notice)
         except TelegramError:
             log.warning("Tag response could not be delivered")
@@ -484,12 +518,10 @@ class Bot:
     async def channels(self, user_id):
         await self._send_menu(user_id, "channels")
 
-    def summary_menu(self, user_id):
+    def summary_menu(self, user_id, offset=0):
+        channels, has_next = self._channel_page(user_id, offset)
         rows = [(user_id, tr("Private chat"), self.store.user(user_id)["summary_feature"])]
-        rows.extend(
-            (row["channel_id"], row["channel_name"], row["summary_feature"])
-            for row in self.store.user_channels(user_id)
-        )
+        rows.extend((row["channel_id"], row["channel_name"], row["summary_feature"]) for row in channels)
         lines, keyboard = [], []
         for entity_id, name, enabled in rows:
             lines.append(f"{escape(name)}: {tr('enabled') if enabled else tr('disabled')}")
@@ -501,7 +533,9 @@ class Bot:
                     }
                 ]
             )
-        return tr("📝 <b>Summary settings</b>\n") + "\n".join(lines), menu.keyboard(*keyboard, menu.back())
+        return tr("📝 <b>Summary settings</b>\n") + "\n".join(lines), menu.keyboard(
+            *keyboard, *menu.pagination("summary", offset, has_next), menu.back()
+        )
 
     async def _menu_callback(self, sender, message, data):
         user_id = sender["id"]
@@ -591,10 +625,20 @@ class Bot:
             return
         args = data.split()
         archive_action = re.fullmatch(r"archive:(apply|cancel):([0-9a-f]{16})", data)
+        archive_next = re.fullmatch(r"archive:next:(-[0-9]+):([0-9]+):([0-9]+)", data)
         if data.startswith("menu:"):
             if not await self._menu_callback(sender, message, data):
                 await self.telegram.answer(query["id"], tr("Access denied or expired action."), alert=True)
                 return
+        elif archive_next and self.settings.is_admin(sender_id):
+            arguments = archive_next.groups()
+            if parse_range(["preview", *arguments]) is None:
+                await self.telegram.answer(query["id"], tr("Access denied or expired action."), alert=True)
+                return
+            self.owner_prompt = None
+            await self.telegram.answer(query["id"])
+            await self.archive.handle({"from": sender, "chat": chat, "text": f"/archive preview {' '.join(arguments)}"})
+            return
         elif archive_action and sender_id == self.settings.admin_id:
             self.owner_prompt = None
             await self.telegram.answer(query["id"])
