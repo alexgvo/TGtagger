@@ -26,9 +26,6 @@ def append_tags(
         added_entities.append({"type": "hashtag", "offset": position, "length": utf16_length(tag)})
         position += utf16_length(tag) + 1
     updated += " ".join(tags)
-    bound = 1024 if caption else 4096
-    if utf16_length(updated) > bound:
-        return None
     payload = {
         "caption": caption,
         "text": updated,

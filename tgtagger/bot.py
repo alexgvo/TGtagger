@@ -13,13 +13,13 @@ from .content import extract_urls
 from .i18n import LANGUAGE, SUPPORTED, from_telegram, tr
 from .tags import (
     TagValidationError,
+    filter_new_tags,
     filter_tags,
     is_owner_private_message,
     parse_tags,
     strip_generated_markers,
-    utf16_length,
 )
-from .telegram import TelegramError
+from .telegram import PostTooLongError, TelegramError
 
 log = logging.getLogger(__name__)
 TAG_HELP = "<b>/tags</b> — view tags\n<b>/tags set #AI #DevOps #Python</b> — replace list\n<b>/tags clear</b> — disable tagging"
@@ -386,11 +386,6 @@ class Bot:
         caption = not bool(message.get("text"))
         text = message.get("caption" if caption else "text", "")
         entities = message.get("caption_entities" if caption else "entities", [])
-        if channel and utf16_length(text) >= (
-            self.settings.max_caption_chars if caption else self.settings.max_post_chars
-        ):
-            await self.telegram.send(user_id, tr("Post exceeds the configured character limit. Original unchanged."))
-            return
         reserve = self.store.reserve_channel if channel else self.store.reserve_user
         refund = self.store.refund_channel if channel else self.store.refund_user
         reservation = reserve(chat_id, message_id)
@@ -442,17 +437,24 @@ class Bot:
                 if self.store.channel_owner(chat_id) != user_id:
                     return
                 edit = append_tags(message, candidates, current_allowed, self.settings.max_tags_per_post, summary)
-                summary_separate = False
-                if edit is None and summary:
-                    edit = append_tags(message, candidates, current_allowed, self.settings.max_tags_per_post)
-                    summary_separate = edit is not None
                 if not edit:
-                    await self.telegram.send(user_id, tr("No new matching tags or post too long. Original unchanged."))
+                    await self.telegram.send(user_id, tr("No new matching tags. Original unchanged."))
                     return
-                await self.telegram.edit(chat_id, message_id, **edit)
+                try:
+                    await self.telegram.edit(chat_id, message_id, **edit)
+                except PostTooLongError as exc:
+                    proposed_tags = filter_new_tags(candidates, current_allowed, text, entities)[
+                        : self.settings.max_tags_per_post
+                    ]
+                    await self.telegram.send(
+                        user_id,
+                        f"{exc.code}: "
+                        + tr("Telegram rejected the edit because it is too long. Original unchanged.")
+                        + "\n"
+                        + tr("Tags to add manually: {tags}").format(tags=" ".join(proposed_tags)),
+                    )
+                    return
                 notice = tr("Post edited. Tokens used: ") + f"{usage}/{self.settings.daily_rate_limit}."
-                if summary_separate:
-                    notice += "\n\n" + escape(summary[:3000])
             else:
                 tags = filter_tags(candidates, current_allowed)[: self.settings.max_tags_per_post]
                 if not tags:

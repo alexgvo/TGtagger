@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from dataclasses import replace
@@ -5,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
 
+import httpx
 from telethon.tl.types import MessageEntityBold, MessageEntityHashtag
 
 from tgtagger.archive import ArchiveController, ArchivePost, WebPreview, build_edit, parse_range
@@ -15,6 +17,7 @@ from tgtagger.content import LinkContent, UnsafeURL, extract_html, extract_urls,
 from tgtagger.i18n import LANGUAGE
 from tgtagger.statistics import counts, render_graph
 from tgtagger.storage import Store
+from tgtagger.telegram import Telegram
 
 OWNER = 42
 OTHER = 99
@@ -332,8 +335,10 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("#unapproved", self.telegram.sent[-1][1])
 
     async def test_channel_flow_updates_existing_post_only(self):
-        await self.bot.dispatch(channel("original #manual"))
-        self.assertEqual(self.telegram.edits[0][:3], (CHANNEL, 1, "original #manual\n\n#AI"))
+        original_post = "AI engineering and software quality. " * 108 + "#manual"
+        await self.bot.dispatch(channel(original_post))
+        expected_post = original_post + "\n\n#AI"
+        self.assertEqual(self.telegram.edits[0][:3], (CHANNEL, 1, expected_post))
 
     async def test_channel_caption(self):
         await self.bot.dispatch(channel(caption="original"))
@@ -345,6 +350,31 @@ class WorkflowTests(unittest.IsolatedAsyncioTestCase):
         await self.bot.dispatch(channel("original", entities=entities, reply_markup=markup))
         kwargs = self.telegram.edits[0][3]
         self.assertEqual((kwargs["entities"][0], kwargs["reply_markup"]), (entities[0], markup))
+
+    async def test_channel_length_rejection_returns_error_code_without_retrying(self):
+        original_caption = "AI engineering and software quality. " * 30
+        edit_requests = []
+        notifications = []
+
+        def transport(request):
+            payload = json.loads(request.content)
+            method = request.url.path.rsplit("/", 1)[-1]
+            if method == "editMessageCaption":
+                edit_requests.append(payload["caption"])
+                return httpx.Response(
+                    400,
+                    json={"ok": False, "error_code": 400, "description": "Bad Request: message caption is too long"},
+                )
+            if method == "sendMessage":
+                notifications.append(payload["text"])
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 100}})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as client:
+            self.bot.telegram = Telegram(self.settings, client)
+            await self.bot.dispatch(channel(caption=original_caption))
+
+        self.assertEqual(edit_requests, [original_caption + "\n\n#AI"])
+        self.assertIn("POST_TOO_LONG", notifications[-1])
 
     async def test_channel_manual_case_duplicate(self):
         await self.bot.dispatch(channel("original #ai"))
@@ -518,9 +548,6 @@ class ContentTests(unittest.TestCase):
         )
         self.assertEqual(result["entities"][-1], {"type": "hashtag", "offset": 7, "length": 3})
 
-    def test_caption_limit(self):
-        self.assertIsNone(append_tags({"caption": "x" * 1024}, ["AI"], ["#AI"], 5))
-
 
 class FakeReader:
     def __init__(self):
@@ -644,10 +671,12 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         await self.apply()
         self.assertEqual(self.reader.edits, [])
 
-    async def test_too_long_caption_does_not_consume_quota(self):
-        self.reader.post = ArchivePost(CHANNEL, 1, "x" * 1021, "caption", ())
+    async def test_long_archive_caption_is_sent_to_telegram_without_truncation(self):
+        caption = "AI engineering and software quality. " * 30
+        self.reader.post = ArchivePost(CHANNEL, 1, caption, "caption", ())
         await self.preview()
-        self.assertEqual(self.store.usage(CHANNEL, channel=True), 0)
+        await self.apply()
+        self.assertEqual(self.reader.edits[0].text, caption + "\n\n#AI")
 
     async def test_all_tags_already_present_does_not_call_ai(self):
         self.reader.post = ArchivePost(CHANNEL, 1, "already #AI", "text", ())
@@ -657,7 +686,7 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
     async def test_preview_shows_per_id_skip_reasons(self):
         self.reader.read_posts = AsyncMock(
             return_value=[
-                ArchivePost(CHANNEL, 2, "x" * 1024, "caption", ()),
+                ArchivePost(CHANNEL, 2, "AI engineering and software quality. " * 30, "caption", ()),
                 ArchivePost(CHANNEL, 3, "", "text", ()),
                 ArchivePost(CHANNEL, 4, "unsupported", "unsupported", ()),
                 ArchivePost(CHANNEL, 5, "already #AI", "text", ()),
@@ -669,7 +698,7 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         report = self.telegram.sent[-1][1]
         for message_id, reason in (
             (1, "Missing"),
-            (2, "Too long"),
+            (2, "AI provider failed"),
             (3, "No text"),
             (4, "Unsupported"),
             (5, "All allowed"),
@@ -695,25 +724,6 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         self.reader.post = ArchivePost(CHANNEL, 1, "already #AI", "text", ())
         await self.preview()
         self.assertIn("#1: No relevant new tags", self.telegram.sent[-1][1])
-
-    def test_long_caption_keeps_short_tags_that_fit_and_skips_overlong_candidates(self):
-        post = ArchivePost(CHANNEL, 1, "x" * 1014, "caption", ())
-        edit = build_edit(post, ["LongLongLong", "AI", "Go", "Python"], ["LongLongLong", "AI", "Go", "Python"], 5)
-        self.assertEqual(edit.text, post.text + "\n\n#AI #Go")
-
-    def test_long_caption_adds_only_one_fitting_tag(self):
-        post = ArchivePost(CHANNEL, 1, "x" * 1019, "caption", ())
-        edit = build_edit(post, ["Python", "AI", "Go"], ["Python", "AI", "Go"], 5)
-        self.assertEqual(edit.text, post.text + "\n\n#AI")
-
-    def test_over_limit_caption_is_never_truncated(self):
-        post = ArchivePost(CHANNEL, 1, "x" * 1025, "caption", ())
-        self.assertIsNone(build_edit(post, ["AI"], ["AI"], 5))
-
-    def test_text_limit_uses_utf16_and_keeps_fitting_tags(self):
-        post = ArchivePost(CHANNEL, 1, "😀" * 2045, "text", ())
-        edit = build_edit(post, ["AI", "Go"], ["AI", "Go"], 5)
-        self.assertEqual(edit.text, post.text + "\n\n#AI")
 
     async def test_archive_quota_not_double_charged(self):
         await self.preview()
