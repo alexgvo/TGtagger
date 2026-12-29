@@ -16,6 +16,14 @@ def tr(message: str) -> str:
 
 
 RU = {
+    "Telegram requested a pause of {seconds} seconds. No automatic retry.": "Telegram запросил паузу на {seconds} сек. Автоматического повтора не будет.",
+    "Continue approved edits": "Продолжить согласованные изменения",
+    "The remaining approved posts can be continued after the pause.": "После паузы можно продолжить оставшиеся согласованные изменения.",
+    ": Edit could not be verified; stopped": ": Не удалось проверить результат редактирования; остановлено",
+    ": Telegram asked to delay this edit": ": Telegram запросил паузу перед редактированием",
+    "Continue the same approved posts after the pause.": "После паузы продолжите ранее согласованные изменения.",
+    "<b>Archive tagging paused by Telegram.</b>\nUpdated: {updated}. Skipped: {skipped}. Failed or uncertain: {failed}. Deferred: {remaining}.": "<b>Тегирование архива приостановлено Telegram.</b>\nОбновлено: {updated}. Пропущено: {skipped}. Ошибки или неопределённые результаты: {failed}. Отложено: {remaining}.",
+    "Preview cancelled. No further channel posts will be edited.": "Предпросмотр отменён. Дальнейших изменений постов не будет.",
     "↩ Main menu": "↩ Главное меню",
     "📣 Channels": "📣 Каналы",
     "📊 Usage": "📊 Лимиты",
@@ -120,7 +128,6 @@ RU = {
     ": Edit failed or could not be verified; stopped": ": правка не выполнена или не подтверждена; остановлено",
     "✅ Apply tags": "✅ Применить теги",
     "✖ Cancel": "✖ Отменить",
-    "Preview cancelled. No channel posts changed.": "Просмотр отменён. Посты не изменены.",
     "No matching active preview.": "Активный просмотр не найден.",
     "\n\n<b>Connected channels:</b>\n": "\n\n<b>Подключённые каналы:</b>\n",
     "None": "Нет",

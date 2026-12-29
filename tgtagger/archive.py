@@ -7,9 +7,10 @@ import logging
 import re
 import secrets
 import time
-from dataclasses import astuple, dataclass
+from dataclasses import astuple, dataclass, replace
 from hashlib import sha256
 from html import escape
+from math import ceil
 from urllib.parse import urlsplit
 
 from . import menu
@@ -244,6 +245,24 @@ def parse_range(arguments: list[str]) -> tuple[int, range] | None:
     return channel_id, range(first, last + 1)
 
 
+class ArchiveFloodWaitError(RuntimeError):
+    """Telegram explicitly requested a delay for an archive RPC."""
+
+    def __init__(self, seconds: int, *, verification_pending: bool = False):
+        self.seconds = max(1, seconds)
+        self.verification_pending = verification_pending
+        super().__init__("ARCHIVE_FLOOD_WAIT")
+
+
+async def archive_rpc(operation):
+    from telethon.errors import FloodWaitError
+
+    try:
+        return await operation
+    except FloodWaitError as exc:
+        raise ArchiveFloodWaitError(exc.seconds) from None
+
+
 class MTProtoArchive:
     """Authenticate in memory with the bot token; never use a personal session."""
 
@@ -273,8 +292,8 @@ class MTProtoArchive:
                 flood_sleep_threshold=0,
             )
             try:
-                await client.start(bot_token=self.settings.telegram_token)
-                identity = await client.get_me()
+                await archive_rpc(client.start(bot_token=self.settings.telegram_token))
+                identity = await archive_rpc(client.get_me())
                 if not identity.bot or identity.id != int(self.settings.telegram_token.split(":")[0]):
                     raise RuntimeError("Archive requires a bot account")
             except BaseException:
@@ -302,7 +321,7 @@ class MTProtoArchive:
         raw_id = -channel_id - CHANNEL_OFFSET
         # Bot accounts can supply a zero access hash. Telegram still verifies
         # the channel and bot membership; never use a personal session.
-        response = await asyncio.wait_for(client(GetChannelsRequest([InputChannel(raw_id, 0)])), 15)
+        response = await archive_rpc(asyncio.wait_for(client(GetChannelsRequest([InputChannel(raw_id, 0)])), 15))
         channel = next(
             (chat for chat in response.chats if isinstance(chat, Channel) and chat.id == raw_id and chat.broadcast),
             None,
@@ -317,8 +336,10 @@ class MTProtoArchive:
                 or (isinstance(participant, ChannelParticipantAdmin) and participant.admin_rights.edit_messages is True)
             )
 
-        owner = await asyncio.wait_for(client(GetParticipantRequest(verified, InputPeerUser(owner_id, 0))), 15)
-        bot = await asyncio.wait_for(client(GetParticipantRequest(verified, InputPeerSelf())), 15)
+        owner = await archive_rpc(
+            asyncio.wait_for(client(GetParticipantRequest(verified, InputPeerUser(owner_id, 0))), 15)
+        )
+        bot = await archive_rpc(asyncio.wait_for(client(GetParticipantRequest(verified, InputPeerSelf())), 15))
         if not (
             can_edit(owner.participant, owner_id)
             and can_edit(bot.participant, int(self.settings.telegram_token.split(":")[0]))
@@ -348,13 +369,15 @@ class MTProtoArchive:
         )
 
         client, peer = await self._peer(channel_id)
-        response = await asyncio.wait_for(
-            client(
-                GetMessagesRequest(
-                    InputChannel(peer.channel_id, peer.access_hash), [InputMessageID(value) for value in ids]
-                )
-            ),
-            15,
+        response = await archive_rpc(
+            asyncio.wait_for(
+                client(
+                    GetMessagesRequest(
+                        InputChannel(peer.channel_id, peer.access_hash), [InputMessageID(value) for value in ids]
+                    )
+                ),
+                15,
+            )
         )
         posts = []
         for message in response.messages:
@@ -433,28 +456,34 @@ class MTProtoArchive:
             else None
         )
         try:
-            await asyncio.wait_for(
-                client(
-                    EditMessageRequest(
-                        peer=peer,
-                        id=message_id,
-                        message=edit.text,
-                        entities=list(edit.entities),
-                        reply_markup=edit.reply_markup,
-                        no_webpage=preview is None,
-                        media=media,
-                        invert_media=edit.invert_media,
-                    )
-                ),
-                15,
+            await archive_rpc(
+                asyncio.wait_for(
+                    client(
+                        EditMessageRequest(
+                            peer=peer,
+                            id=message_id,
+                            message=edit.text,
+                            entities=list(edit.entities),
+                            reply_markup=edit.reply_markup,
+                            no_webpage=preview is None,
+                            media=media,
+                            invert_media=edit.invert_media,
+                        )
+                    ),
+                    15,
+                )
             )
         except (MediaCaptionTooLongError, MessageTooLongError):
             raise PostTooLongError() from None
         if preview is not None:
-            current = next(
-                (post for post in await self.read_posts(channel_id, [message_id]) if post.message_id == message_id),
-                None,
-            )
+            try:
+                current = next(
+                    (post for post in await self.read_posts(channel_id, [message_id]) if post.message_id == message_id),
+                    None,
+                )
+            except ArchiveFloodWaitError as exc:
+                # The edit was already accepted; its result cannot be assumed unchanged.
+                raise ArchiveFloodWaitError(exc.seconds, verification_pending=True) from None
             if (
                 current is None
                 or current.preview is None
@@ -494,6 +523,7 @@ class ArchiveController:
         self.clock = clock
         self.pause = pause
         self.plan: Plan | None = None
+        self.retry_at = 0.0
         self.lock = asyncio.Lock()
 
     async def authorized(self, channel_id: int) -> bool:
@@ -528,7 +558,7 @@ class ArchiveController:
                         self.plan = None
                         await self.telegram.send(
                             owner,
-                            tr("Preview cancelled. No channel posts changed."),
+                            tr("Preview cancelled. No further channel posts will be edited."),
                             reply_markup=menu.keyboard([menu.button(tr("↩ Archive"), "menu:archive")], menu.back()),
                         )
                     else:
@@ -543,6 +573,9 @@ class ArchiveController:
                         tr(HELP) + tr("\n\n<b>Connected channels:</b>\n") + (channels or tr("None")),
                         reply_markup=menu.keyboard([menu.button(tr("🗂 Archive"), "menu:archive")], menu.back()),
                     )
+            except ArchiveFloodWaitError as exc:
+                self._record_flood_wait(exc)
+                await self._report_flood_wait()
             except Exception as exc:  # noqa: BLE001 - isolate an external operation, without logging its payload
                 self.plan = None
                 log.warning("Archive operation failed (%s)", type(exc).__name__)
@@ -552,6 +585,46 @@ class ArchiveController:
                         "Archive operation failed. Confirm bot/channel access and edit rights. No further posts were edited; create a new preview."
                     ),
                 )
+
+    def _wait_seconds(self) -> int:
+        return max(0, ceil(self.retry_at - self.clock()))
+
+    def _record_flood_wait(self, error: ArchiveFloodWaitError):
+        now = self.clock()
+        self.retry_at = max(self.retry_at, now + error.seconds)
+        log.warning("Archive FloodWait: retry after %d seconds", self._wait_seconds())
+        if self.plan and self.plan.expires > now:
+            self.plan = replace(self.plan, expires=max(self.plan.expires, self.retry_at + PLAN_LIFETIME))
+
+    def _flood_wait_text(self) -> str:
+        return "ARCHIVE_FLOOD_WAIT: " + tr(
+            "Telegram requested a pause of {seconds} seconds. No automatic retry."
+        ).format(seconds=self._wait_seconds())
+
+    def _resume_rows(self):
+        if not self.plan or self.clock() >= self.plan.expires:
+            return []
+        return [
+            [
+                menu.button(tr("Continue approved edits"), f"archive:apply:{self.plan.token}"),
+                menu.button(tr("✖ Cancel"), f"archive:cancel:{self.plan.token}"),
+            ]
+        ]
+
+    async def _report_flood_wait(self):
+        text = self._flood_wait_text()
+        if self._resume_rows():
+            text += "\n" + tr("The remaining approved posts can be continued after the pause.")
+        try:
+            await self.telegram.send(
+                self.settings.admin_id,
+                text,
+                reply_markup=menu.keyboard(
+                    *self._resume_rows(), [menu.button(tr("↩ Archive"), "menu:archive")], menu.back()
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001 - reporting must not invalidate the pending plan or retry delivery
+            log.warning("Archive pause report failed (%s)", type(exc).__name__)
 
     def _continuation_text(self, channel_id: int, continuation: tuple[int, int] | None) -> str:
         if continuation is None:
@@ -582,6 +655,9 @@ class ArchiveController:
 
     async def preview(self, selected):
         owner = self.settings.admin_id
+        if self._wait_seconds():
+            await self._report_flood_wait()
+            return
         if selected is None:
             await self.telegram.send(owner, tr("Select a channel and a range of consecutive message IDs.\n") + tr(HELP))
             return
@@ -593,7 +669,6 @@ class ArchiveController:
         if not allowlist:
             await self.telegram.send(owner, tr("Tagging is disabled. Configure /tags first."))
             return
-        self.plan = None
         deadline = self.clock() + PREVIEW_WORK_SECONDS
         page_end = min(ids.start + PREVIEW_PAGE_SIZE, ids.stop)
         next_id = ids.start
@@ -626,6 +701,7 @@ class ArchiveController:
         skip_lines = [f"#{message_id}: {reason}" for message_id, reason in skipped.items()]
         next_text = self._continuation_text(channel_id, continuation)
         if not entries:
+            self.plan = None
             await menu.send_report(
                 self.telegram,
                 owner,
@@ -666,6 +742,9 @@ class ArchiveController:
 
     async def apply(self, token: str):
         owner = self.settings.admin_id
+        if self._wait_seconds():
+            await self._report_flood_wait()
+            return
         plan = self.plan
         if not plan or self.clock() >= plan.expires or not secrets.compare_digest(token, plan.token):
             await self.telegram.send(owner, tr("No matching active preview. Create a new preview."))
@@ -673,8 +752,10 @@ class ArchiveController:
         self.plan = None
         updated = skipped = failed = 0
         stopped = False
+        flood_wait = False
+        deferred = False
         details = []
-        for entry in plan.entries:
+        for index, entry in enumerate(plan.entries):
             try:
                 if not await self.authorized(plan.channel_id):
                     details.append(f"#{entry.message_id}" + tr(": Edit access was lost; stopped"))
@@ -701,6 +782,23 @@ class ArchiveController:
                 await self.reader.edit_post(plan.channel_id, entry.message_id, edit)
                 updated += 1
                 await self.pause(1)
+            except ArchiveFloodWaitError as exc:
+                self._record_flood_wait(exc)
+                stopped = True
+                flood_wait = True
+                if exc.verification_pending:
+                    failed += 1
+                    details.append(f"#{entry.message_id}" + tr(": Edit could not be verified; stopped"))
+                else:
+                    deferred = True
+                    self.plan = replace(
+                        plan,
+                        entries=plan.entries[index:],
+                        expires=max(plan.expires, self.retry_at + PLAN_LIFETIME),
+                    )
+                    details.append(f"#{entry.message_id}" + tr(": Telegram asked to delay this edit"))
+                details.append(self._flood_wait_text())
+                break
             except PostTooLongError as exc:
                 failed += 1
                 details.append(
@@ -718,17 +816,31 @@ class ArchiveController:
                 break
         remaining = len(plan.entries) - updated - skipped - failed
         continuation = plan.continuation if remaining == 0 and not stopped else None
-        await menu.send_report(
-            self.telegram,
-            owner,
-            tr(
-                "<b>Archive tagging finished.</b>\nUpdated: {updated}. Skipped: {skipped}. Failed or uncertain: {failed}. Not attempted: {remaining}."
-            ).format(updated=updated, skipped=skipped, failed=failed, remaining=remaining),
-            details,
-            self._continuation_text(plan.channel_id, continuation),
-            reply_markup=menu.keyboard(
-                *self._continuation_rows(plan.channel_id, continuation),
-                [menu.button(tr("↩ Archive"), "menu:archive")],
-                menu.back(),
-            ),
+        footer = self._continuation_text(plan.channel_id, continuation)
+        heading = tr(
+            "<b>Archive tagging finished.</b>\nUpdated: {updated}. Skipped: {skipped}. Failed or uncertain: {failed}. Not attempted: {remaining}."
         )
+        if deferred:
+            heading = tr(
+                "<b>Archive tagging paused by Telegram.</b>\nUpdated: {updated}. Skipped: {skipped}. Failed or uncertain: {failed}. Deferred: {remaining}."
+            )
+            footer = tr("Continue the same approved posts after the pause.")
+        try:
+            await menu.send_report(
+                self.telegram,
+                owner,
+                heading.format(updated=updated, skipped=skipped, failed=failed, remaining=remaining),
+                details,
+                footer,
+                reply_markup=menu.keyboard(
+                    *self._resume_rows(),
+                    *self._continuation_rows(plan.channel_id, continuation),
+                    [menu.button(tr("↩ Archive"), "menu:archive")],
+                    menu.back(),
+                ),
+            )
+        except Exception as exc:
+            # Do not retry delivery or discard a deferred plan after a confirmed wait.
+            if not flood_wait:
+                raise
+            log.warning("Archive pause report failed (%s)", type(exc).__name__)
