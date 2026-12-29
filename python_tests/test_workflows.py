@@ -9,7 +9,14 @@ from unittest.mock import AsyncMock
 import httpx
 from telethon.tl.types import MessageEntityBold, MessageEntityHashtag
 
-from tgtagger.archive import ArchiveController, ArchivePost, WebPreview, build_edit, parse_range
+from tgtagger.archive import (
+    ArchiveController,
+    ArchiveEditRejectedError,
+    ArchivePost,
+    WebPreview,
+    build_edit,
+    parse_range,
+)
 from tgtagger.bot import Bot
 from tgtagger.channel_posts import append_tags
 from tgtagger.config import Settings
@@ -723,6 +730,18 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         await self.apply()
 
         self.assertEqual(outcomes, [(1, False), (2, True)])
+
+    async def test_rejected_edit_is_retried_once_and_does_not_block_later_posts(self):
+        first_post = self.reader.post
+        next_post = ArchivePost(CHANNEL, 2, "AI engineering news", "text", ())
+        self.reader.read_posts = AsyncMock(side_effect=[[first_post, next_post], [first_post], [next_post]])
+        rejected = ArchiveEditRejectedError("BadRequestError: WEBPAGE_NOT_FOUND")
+        self.reader.edit_post = AsyncMock(side_effect=[rejected, rejected, None])
+        await self.controller.handle(private(f"/archive preview {CHANNEL} 1 2")["message"])
+        await self.apply()
+
+        self.assertEqual([call.args[1] for call in self.reader.edit_post.await_args_list], [1, 1, 2])
+        self.assertIn("WEBPAGE_NOT_FOUND", self.telegram.sent[-1][1])
 
     async def test_archive_length_rejection_uses_the_editor_account(self):
         self.reader.edit_post = AsyncMock(side_effect=PostTooLongError())

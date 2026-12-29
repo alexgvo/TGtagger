@@ -69,6 +69,7 @@ RU = {
     "AI-generated summary (check important info): ": "Саммари от ИИ (проверьте важные сведения): ",
     "No new matching tags. Original unchanged.": "Нет новых подходящих тегов. Исходный текст не изменён.",
     "Telegram rejected the edit because it is too long. Original unchanged.": "Telegram отклонил изменение: превышен лимит длины. Исходный текст не изменён.",
+    "Telegram rejected the edit. Original unchanged.": "Telegram отклонил изменение. Исходный текст не изменён.",
     "Tags to add manually: {tags}": "Теги для добавления вручную: {tags}",
     "Post edited. Tokens used: ": "Пост обновлён. Использовано запросов: ",
     "Tokens used: ": "Использовано запросов: ",
