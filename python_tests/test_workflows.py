@@ -17,7 +17,7 @@ from tgtagger.content import LinkContent, UnsafeURL, extract_html, extract_urls,
 from tgtagger.i18n import LANGUAGE
 from tgtagger.statistics import counts, render_graph
 from tgtagger.storage import Store
-from tgtagger.telegram import Telegram
+from tgtagger.telegram import PostTooLongError, Telegram
 
 OWNER = 42
 OTHER = 99
@@ -617,6 +617,24 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             buttons[0], {"text": "✅ Применить теги", "callback_data": f"archive:apply:{self.controller.plan.token}"}
         )
+
+    async def test_archive_continues_after_telegram_length_rejection(self):
+        first_post = self.reader.post
+        next_post = ArchivePost(CHANNEL, 2, "AI engineering news", "text", ())
+        self.reader.read_posts = AsyncMock(side_effect=[[first_post, next_post], [first_post], [next_post]])
+        outcomes = []
+
+        async def edit_post(channel_id, message_id, edit):
+            if message_id == first_post.message_id:
+                outcomes.append((message_id, False))
+                raise PostTooLongError()
+            outcomes.append((message_id, True))
+
+        self.reader.edit_post = edit_post
+        await self.controller.handle(private(f"/archive preview {CHANNEL} 1 2")["message"])
+        await self.apply()
+
+        self.assertEqual(outcomes, [(1, False), (2, True)])
 
     async def test_apply_preserves_native_entity(self):
         await self.preview()

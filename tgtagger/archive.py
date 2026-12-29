@@ -673,7 +673,7 @@ class ArchiveController:
                     + "\n"
                     + tr("Tags to add manually: {tags}").format(tags=" ".join(entry.tags))
                 )
-                break
+                continue
             except Exception as exc:  # noqa: BLE001 - isolate an external operation, without logging its payload
                 log.warning("Archive edit failed (%s)", type(exc).__name__)
                 failed += 1
