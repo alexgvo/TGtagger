@@ -63,8 +63,6 @@ class Settings:
     max_links: int = 2
     max_link_text_chars: int = 15000
     max_link_bytes: int = 10485760
-    max_post_chars: int = 3900
-    max_caption_chars: int = 828
     sponsor_enabled: bool = False
     sponsor_channel_id: str = ""
     sponsor_channel_link: str = ""
@@ -101,8 +99,6 @@ class Settings:
             max_links=_integer(env, "MAX_LINKS_PER_POST", 2),
             max_link_text_chars=_integer(env, "MAX_LINK_TEXT_CHARS", 15000),
             max_link_bytes=_integer(env, "MAX_LINK_BYTES", 10485760),
-            max_post_chars=_integer(env, "MAX_POST_TEXT_CHARS", 3900),
-            max_caption_chars=_integer(env, "MAX_CAPTION_CHARS", 828),
             sponsor_enabled=_enabled(env, "ENABLE_SPONSOR_CHANNEL"),
             sponsor_channel_id=text("SPONSOR_CHANNEL_ID"),
             sponsor_channel_link=text("SPONSOR_CHANNEL_LINK"),

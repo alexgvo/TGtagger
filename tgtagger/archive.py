@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from . import menu
 from .i18n import tr
 from .tags import filter_new_tags, is_owner_private_message, utf16_length
+from .telegram import PostTooLongError
 
 log = logging.getLogger(__name__)
 MAX_BATCH = 10
@@ -194,10 +195,6 @@ def existing_tag_entities(post: ArchivePost) -> list[dict]:
     ]
 
 
-def text_limit(post: ArchivePost) -> int:
-    return 1024 if post.kind == "caption" else 4096
-
-
 def precheck(post: ArchivePost, allowed: list[str]) -> str | None:
     if not post.text.strip():
         return tr("No text or caption")
@@ -207,8 +204,6 @@ def precheck(post: ArchivePost, allowed: list[str]) -> str | None:
     available = [candidate for tag in allowed for candidate in filter_new_tags([tag], [tag], post.text, entities)]
     if not available:
         return tr("All allowed tags already present")
-    if utf16_length(post.text) + 2 + min(map(utf16_length, available)) > text_limit(post):
-        return tr("Too long to add any allowed tag")
     return None
 
 
@@ -218,15 +213,7 @@ def build_edit(post: ArchivePost, candidates: list[str], allowed: list[str], lim
     if not can_tag(post):
         return None
     length = utf16_length(post.text)
-    remaining = text_limit(post) - length - 2
-    tags = []
-    for tag in filter_new_tags(candidates, allowed, post.text, existing_tag_entities(post)):
-        if len(tags) >= limit:
-            break
-        needed = utf16_length(tag) + bool(tags)
-        if needed <= remaining:
-            tags.append(tag)
-            remaining -= needed
+    tags = filter_new_tags(candidates, allowed, post.text, existing_tag_entities(post))[:limit]
     if not tags:
         return None
     text = post.text + "\n\n" + " ".join(tags)
@@ -422,6 +409,7 @@ class MTProtoArchive:
         return posts
 
     async def edit_post(self, channel_id: int, message_id: int, edit: ArchiveEdit):
+        from telethon.errors import MediaCaptionTooLongError, MessageTooLongError
         from telethon.tl.functions.messages import EditMessageRequest
         from telethon.tl.types import InputMediaWebPage
 
@@ -442,21 +430,24 @@ class MTProtoArchive:
             if preview
             else None
         )
-        await asyncio.wait_for(
-            client(
-                EditMessageRequest(
-                    peer=peer,
-                    id=message_id,
-                    message=edit.text,
-                    entities=list(edit.entities),
-                    reply_markup=edit.reply_markup,
-                    no_webpage=preview is None,
-                    media=media,
-                    invert_media=edit.invert_media,
-                )
-            ),
-            15,
-        )
+        try:
+            await asyncio.wait_for(
+                client(
+                    EditMessageRequest(
+                        peer=peer,
+                        id=message_id,
+                        message=edit.text,
+                        entities=list(edit.entities),
+                        reply_markup=edit.reply_markup,
+                        no_webpage=preview is None,
+                        media=media,
+                        invert_media=edit.invert_media,
+                    )
+                ),
+                15,
+            )
+        except (MediaCaptionTooLongError, MessageTooLongError):
+            raise PostTooLongError() from None
         if preview is not None:
             current = next(
                 (post for post in await self.read_posts(channel_id, [message_id]) if post.message_id == message_id),
@@ -608,7 +599,7 @@ class ArchiveController:
             if edit:
                 entries.append(Entry(message_id, post.fingerprint(), edit.tags))
             else:
-                skipped[message_id] = tr("Selected tags exceed the remaining text limit")
+                skipped[message_id] = tr("No relevant new tags")
         total = tr("Skipped: {count}. Provider failures: {failed}.").format(count=len(skipped), failed=failed)
         if skipped:
             total += "\n" + "\n".join(f"#{message_id}: {reason}" for message_id, reason in skipped.items())
@@ -669,11 +660,20 @@ class ArchiveController:
                 edit = build_edit(post, entry.tags, self.store.get_allowed_tags(), self.settings.max_tags_per_post)
                 if not edit or edit.tags != entry.tags:
                     skipped += 1
-                    details.append(f"#{entry.message_id}" + tr(": Approved tags no longer fit or are unavailable"))
+                    details.append(f"#{entry.message_id}" + tr(": Approved tags are no longer available"))
                     continue
                 await self.reader.edit_post(plan.channel_id, entry.message_id, edit)
                 updated += 1
                 await self.pause(1)
+            except PostTooLongError as exc:
+                failed += 1
+                details.append(
+                    f"#{entry.message_id}: {exc.code}: "
+                    + tr("Telegram rejected the edit because it is too long. Original unchanged.")
+                    + "\n"
+                    + tr("Tags to add manually: {tags}").format(tags=" ".join(entry.tags))
+                )
+                break
             except Exception as exc:  # noqa: BLE001 - isolate an external operation, without logging its payload
                 log.warning("Archive edit failed (%s)", type(exc).__name__)
                 failed += 1

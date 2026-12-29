@@ -37,8 +37,8 @@ Optional summaries: `ENABLE_SUMMARIZATION=true` by default; `SUMMARIZATION_METHO
 | `MAX_LINKS_PER_POST` | 2 | Links inspected from a message. |
 | `MAX_LINK_TEXT_CHARS` | 15000 | Extracted characters per link. |
 | `MAX_LINK_BYTES` | 10485760 | Maximum source response bytes. |
-| `MAX_POST_TEXT_CHARS` | 3900 | Original text limit before editing. |
-| `MAX_CAPTION_CHARS` | 828 | Original caption limit before editing. |
+
+The bot does not enforce a local post or caption length limit. Telegram decides whether the proposed edit is accepted; a length rejection leaves the original unchanged and returns the selected tags for manual use. Legacy `MAX_POST_TEXT_CHARS` and `MAX_CAPTION_CHARS` values are ignored.
 
 Zero disables the corresponding limit-controlled operation for request allowance, tag selection, new connections or link fetching. The daily counter is for bot operations, not provider billing: retries or optional summaries can add API calls. Failed provider attempts still count. Archive previews use the connected channel's allowance.
 

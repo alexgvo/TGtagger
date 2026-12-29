@@ -20,6 +20,30 @@ class TelegramError(RuntimeError):
         super().__init__(f"Telegram request failed ({status or 'network'})")
 
 
+class PostTooLongError(TelegramError):
+    code = "POST_TOO_LONG"
+
+    def __init__(self):
+        super().__init__(400)
+
+
+def _request_error(method: str, status: int, description: object) -> TelegramError:
+    length_errors = {
+        "bad request: message is too long",
+        "bad request: message caption is too long",
+        "bad request: text is too long",
+        "bad request: caption is too long",
+    }
+    if (
+        method in ("editMessageText", "editMessageCaption")
+        and status == 400
+        and isinstance(description, str)
+        and description.casefold() in length_errors
+    ):
+        return PostTooLongError()
+    return TelegramError(status)
+
+
 class Telegram:
     def __init__(self, settings: Settings, client: httpx.AsyncClient):
         url = urlsplit(settings.telegram_url)
@@ -55,10 +79,17 @@ class Telegram:
                 result = response.json()
                 if not isinstance(result, dict) or result.get("ok") is not True:
                     status = result.get("error_code", 0) if isinstance(result, dict) else 0
-                    raise TelegramError(status if isinstance(status, int) and 100 <= status <= 599 else 0)
+                    status = status if isinstance(status, int) and 100 <= status <= 599 else 0
+                    description = result.get("description") if isinstance(result, dict) else None
+                    raise _request_error(method, status, description)
                 return result.get("result")
             except httpx.HTTPStatusError as exc:
-                raise TelegramError(exc.response.status_code) from None
+                try:
+                    error = exc.response.json()
+                except ValueError:
+                    error = None
+                description = error.get("description") if isinstance(error, dict) else None
+                raise _request_error(method, exc.response.status_code, description) from None
             except (httpx.RequestError, ValueError):
                 raise TelegramError() from None
 
