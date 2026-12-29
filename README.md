@@ -88,6 +88,7 @@ See [settings](docs/settings.md) for keys, models, optional summarization, quota
 - [Settings and AI methods](docs/settings.md)
 - [Channel setup and commands](docs/telegram.md)
 - [Archive workflow](docs/archive.md)
+- [Editor account for long captions](docs/editor.md)
 - [Operations, testing and upgrades](docs/operations.md)
 - [SQLite storage and legacy import](db/README.md)
 

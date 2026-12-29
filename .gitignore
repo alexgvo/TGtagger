@@ -224,3 +224,6 @@ __marimo__/
 
 # Local service credentials (never commit)
 config.env
+# Telegram account sessions grant full account access
+*.session
+*.session-journal
