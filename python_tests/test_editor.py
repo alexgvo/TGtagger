@@ -94,6 +94,12 @@ class EditorTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(EditorUnavailableError):
             await self.editor.append(CHANNEL, 1, CAPTION, ["#AI"])
 
+    async def test_channel_unknown_to_the_account_is_named(self):
+        self.account.get_dialogs = AsyncMock()
+        with self.assertRaises(EditorUnavailableError) as caught:
+            await self.editor.append(CHANNEL, 1, CAPTION, ["#AI"])
+        self.assertIn("channel not in editor account", caught.exception.code)
+
     def test_owner_account_is_refused(self):
         with self.assertRaisesRegex(ValueError, "dedicated account"):
             validate_identity(SimpleNamespace(id=OWNER, bot=False), self.settings)

@@ -196,6 +196,13 @@ def unsupported_detail(post: ArchivePost) -> str:
     return ", ".join(sorted({type(item).__name__ for item in (post.reply_markup, *post.entities) if item is not None}))
 
 
+def error_name(exc: BaseException) -> str:
+    """Name a failure by class and Telegram's error code, never by free-form payload."""
+    code = getattr(exc, "message", None)
+    name = type(exc).__name__
+    return f"{name}: {code}" if isinstance(code, str) and re.fullmatch(r"[A-Z0-9_]+", code) else name
+
+
 class ArchiveVerificationError(RuntimeError):
     def __init__(self, detail: str):
         self.detail = f"unverified: {detail}"
@@ -885,9 +892,9 @@ class ArchiveController:
                 )
                 continue
             except Exception as exc:  # noqa: BLE001 - isolate an external operation, without logging its payload
-                log.warning("Archive edit failed (%s)", type(exc).__name__)
+                detail = getattr(exc, "detail", None) or error_name(exc)
+                log.warning("Archive edit failed (%s)", detail)
                 failed += 1
-                detail = getattr(exc, "detail", type(exc).__name__)
                 details.append(
                     f"#{entry.message_id}" + tr(": Edit failed or could not be verified; stopped") + f" ({detail})"
                 )
