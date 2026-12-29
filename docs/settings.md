@@ -31,16 +31,16 @@ Optional summaries: `ENABLE_SUMMARIZATION=true` by default; `SUMMARIZATION_METHO
 
 | Variable | Default | Scope |
 | --- | --- | --- |
-| `DAILY_RATE_LIMIT` | 10 | Processing attempts per private chat or per connected channel each UTC day. |
-| `MAX_TAGS_PER_POST` | 5 | Maximum new tags; accepted range 0–10. |
-| `MAX_CONNECTED_CHANNELS` | 1 | Connections per user. |
+| `DAILY_RATE_LIMIT` | 10 | Processing attempts per non-admin private chat or per channel owned by a non-admin each UTC day. |
+| `MAX_TAGS_PER_POST` | 5 | Maximum new tags for non-admin users; accepted range 0–10. |
+| `MAX_CONNECTED_CHANNELS` | 1 | Connections per non-admin user. |
 | `MAX_LINKS_PER_POST` | 2 | Links inspected from a message. |
 | `MAX_LINK_TEXT_CHARS` | 15000 | Extracted characters per link. |
 | `MAX_LINK_BYTES` | 10485760 | Maximum source response bytes. |
 
 The bot does not enforce a local post or caption length limit. Telegram decides whether the proposed edit is accepted; a length rejection leaves the original unchanged and returns the selected tags for manual use. Legacy `MAX_POST_TEXT_CHARS` and `MAX_CAPTION_CHARS` values are ignored.
 
-Zero disables the corresponding limit-controlled operation for request allowance, tag selection, new connections or link fetching. The daily counter is for bot operations, not provider billing: retries or optional summaries can add API calls. Failed provider attempts still count. Archive previews use the connected channel's allowance.
+For non-admin users, zero disables the corresponding limit-controlled operation for request allowance, tag selection or new connections. Zero for link fetching applies to everyone. The daily counter is for bot operations, not provider billing: retries or optional summaries can add API calls. Failed provider attempts still count. The configured administrator has no product quota for requests, selected tags or connected channels, and administrator-owned channels receive the same exemptions. Usage is still recorded, and existing tag vocabulary validation, Telegram/provider/network limits, authorizations and deduplication apply.
 
 ## Optional integration settings
 

@@ -109,6 +109,12 @@ class Settings:
             raise ValueError("SUMMARIZATION_METHOD must be 1–3")
         return settings
 
+    def is_admin(self, user_id: int) -> bool:
+        return self.admin_id > 0 and user_id == self.admin_id
+
+    def tag_limit(self, user_id: int) -> int | None:
+        return None if self.is_admin(user_id) else self.max_tags_per_post
+
     @property
     def archive_enabled(self) -> bool:
         return bool(self.archive_api_id and self.archive_api_hash)

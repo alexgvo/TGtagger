@@ -1,6 +1,10 @@
 """Small Telegram inline navigation and plain-language prompts."""
 
+import asyncio
+from html import escape
+
 from .i18n import tr
+from .tags import utf16_length
 
 HOME = (
     "🏷 <b>TG Tagger</b>\n\n"
@@ -34,7 +38,7 @@ TAG_INPUT = (
 ARCHIVE_INPUT = (
     "🗂 <b>Select old posts</b>\n\n"
     "Send the first and last message IDs, separated by a space. For example: <code>48 57</code>.\n"
-    "The last number in a Telegram post link is its message ID. Select at most 10 consecutive IDs."
+    "The last number in a Telegram post link is its message ID. Large ranges are processed in pages."
 )
 
 
@@ -48,6 +52,53 @@ def keyboard(*rows):
 
 def back():
     return [button(tr("↩ Main menu"), "menu:home")]
+
+
+CHANNEL_PAGE_SIZE = 10
+REPORT_PAGE_UNITS = 3500
+
+
+def pagination(page: str, offset: int, has_next: bool):
+    buttons = []
+    if offset:
+        buttons.append(button(tr("◀ Previous"), f"menu:{page}:{max(0, offset - CHANNEL_PAGE_SIZE)}"))
+    if has_next:
+        buttons.append(button(tr("Next ▶"), f"menu:{page}:{offset + CHANNEL_PAGE_SIZE}"))
+    return [buttons] if buttons else []
+
+
+def escaped_text_pages(text: str) -> list[str]:
+    """Prepare plain report text before HTML escaping, without splitting an HTML entity."""
+    pages, pieces = [], []
+    units = 0
+    for char in text:
+        escaped = escape(char)
+        size = utf16_length(escaped)
+        if units + size > REPORT_PAGE_UNITS:
+            pages.append("".join(pieces))
+            pieces, units = [], 0
+        pieces.append(escaped)
+        units += size
+    if pieces:
+        pages.append("".join(pieces))
+    return pages
+
+
+async def send_report(telegram, user_id: int, heading: str, lines: list[str], footer: str, **kwargs):
+    """Split technical reports, never the source post; display actions on the final page."""
+    if any(utf16_length(part) > REPORT_PAGE_UNITS for part in [heading, *lines, footer]):
+        raise ValueError("Unprepared oversized report part")
+    current = heading
+    for line in [*lines, footer]:
+        if not line:
+            continue
+        if current and utf16_length(current + "\n" + line) > REPORT_PAGE_UNITS:
+            await telegram.send(user_id, current, link_preview_options={"is_disabled": True})
+            # Telegram limits message delivery per chat; pace only technical report pages.
+            await asyncio.sleep(1)
+            current = ""
+        current = current + ("\n" if current else "") + line
+    await telegram.send(user_id, current, **kwargs)
 
 
 def home_keyboard(owner: bool, statistics: bool):

@@ -209,9 +209,11 @@ class Store:
         ).fetchone()
         return row[0] if row else None
 
-    def user_channels(self, user_id: int):
+    def user_channels(self, user_id: int, *, limit: int = -1, offset: int = 0, active_only: bool = False):
+        active = "AND reachable=1" if active_only else ""
         return self.connection.execute(
-            f"SELECT {CHANNEL_VIEW} FROM chats WHERE owner_id=? ORDER BY connected_at,chat_id", (user_id,)
+            f"SELECT {CHANNEL_VIEW} FROM chats WHERE owner_id=? {active} ORDER BY connected_at,chat_id LIMIT ? OFFSET ?",
+            (user_id, limit, offset),
         ).fetchall()
 
     def _assign_channel(self, user_id: int, channel_id: int, *, replacing: bool) -> bool:
@@ -221,13 +223,14 @@ class Store:
             changed = self.connection.execute(
                 f"UPDATE chats SET owner_id=?,connected_at=?,reachable=1 WHERE chat_id=? AND kind='channel' AND {ownership} "
                 "AND EXISTS(SELECT 1 FROM chats WHERE chat_id=? AND kind='private') "
-                "AND (SELECT COUNT(*) FROM chats WHERE owner_id=?)<?",
+                "AND (? OR (SELECT COUNT(*) FROM chats WHERE owner_id=?)<?)",
                 (
                     user_id,
                     timestamp(self.clock()),
                     channel_id,
                     *args,
                     user_id,
+                    self.settings.is_admin(user_id),
                     user_id,
                     self.settings.max_connected_channels,
                 ),
@@ -259,7 +262,11 @@ class Store:
                 return None
             if kind != "archive" and self.already_processed(chat_id, message_id, channel=kind == "post"):
                 return None
-            if self._usage_for_day(chat_id, now.date().isoformat()) >= self.settings.daily_rate_limit:
+            actor = chat_id if kind == "private" else chat[1]
+            if (
+                not self.settings.is_admin(actor)
+                and self._usage_for_day(chat_id, now.date().isoformat()) >= self.settings.daily_rate_limit
+            ):
                 return None
             cursor = self.connection.execute(
                 "INSERT INTO request_ledger(chat_id,message_id,request_kind,occurred_at) VALUES (?,?,?,?)",

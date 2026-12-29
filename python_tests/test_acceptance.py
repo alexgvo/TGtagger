@@ -159,6 +159,7 @@ class RuntimeAcceptanceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_complete_polling_flow_reserves_only_available_quota(self):
         updates, _ = self.scenario()
+        updates[1]["channel_post"]["from"] = {"id": 99}
         updates.append(channel(5, 11, "Second post"))
         fixture, _ = await self.execute(updates, daily_rate_limit=1)
         self.assertEqual(fixture.provider_calls, 1)

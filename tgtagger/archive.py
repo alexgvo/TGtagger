@@ -14,17 +14,18 @@ from urllib.parse import urlsplit
 
 from . import menu
 from .i18n import tr
-from .tags import filter_new_tags, is_owner_private_message, utf16_length
+from .tags import MAX_SELECTED_TAGS, filter_new_tags, is_owner_private_message, utf16_length
 from .telegram import PostTooLongError
 
 log = logging.getLogger(__name__)
-MAX_BATCH = 10
+READ_CHUNK_SIZE = 50
+PREVIEW_PAGE_SIZE = 100
+PREVIEW_WORK_SECONDS = 90
 PLAN_LIFETIME = 600
-PREVIEW_COOLDOWN = 60
 CHANNEL_OFFSET = 10**12
 HELP = (
     "<b>Archive tagging</b>\n"
-    "<code>/archive preview -1001234567890 100 109</code> — preview up to 10 old posts by message ID.\n"
+    "<code>/archive preview -1001234567890 100 109</code> — preview old posts by message ID; large ranges are processed in pages.\n"
     "<code>/archive apply TOKEN</code> — apply exactly the proposed tags; no posts are republished.\n"
     "<code>/archive cancel TOKEN</code> — discard the preview. It expires after 10 minutes."
 )
@@ -207,13 +208,14 @@ def precheck(post: ArchivePost, allowed: list[str]) -> str | None:
     return None
 
 
-def build_edit(post: ArchivePost, candidates: list[str], allowed: list[str], limit: int) -> ArchiveEdit | None:
+def build_edit(post: ArchivePost, candidates: list[str], allowed: list[str], limit: int | None) -> ArchiveEdit | None:
     from telethon.tl.types import MessageEntityHashtag
 
     if not can_tag(post):
         return None
     length = utf16_length(post.text)
-    tags = filter_new_tags(candidates, allowed, post.text, existing_tag_entities(post))[:limit]
+    maximum = None if limit is None else MAX_SELECTED_TAGS
+    tags = filter_new_tags(candidates, allowed, post.text, existing_tag_entities(post), max_selected=maximum)[:limit]
     if not tags:
         return None
     text = post.text + "\n\n" + " ".join(tags)
@@ -226,7 +228,7 @@ def build_edit(post: ArchivePost, candidates: list[str], allowed: list[str], lim
     return ArchiveEdit(text, tags, tuple(new_entities), post.reply_markup, post.invert_media, post.preview)
 
 
-def parse_range(arguments: list[str]) -> tuple[int, list[int]] | None:
+def parse_range(arguments: list[str]) -> tuple[int, range] | None:
     if (
         len(arguments) != 4
         or not re.fullmatch(r"-[0-9]+", arguments[1])
@@ -237,9 +239,9 @@ def parse_range(arguments: list[str]) -> tuple[int, list[int]] | None:
         channel_id, first, last = map(int, arguments[1:])
     except ValueError:
         return None
-    if not (-(2**53) < channel_id < -CHANNEL_OFFSET and 1 <= first <= last <= 2147483647 and last - first < MAX_BATCH):
+    if not (-(2**53) < channel_id < -CHANNEL_OFFSET and 1 <= first <= last <= 2147483647):
         return None
-    return channel_id, list(range(first, last + 1))
+    return channel_id, range(first, last + 1)
 
 
 class MTProtoArchive:
@@ -479,6 +481,7 @@ class Plan:
     channel_id: int
     expires: float
     entries: list[Entry]
+    continuation: tuple[int, int] | None = None
 
 
 class ArchiveController:
@@ -491,7 +494,6 @@ class ArchiveController:
         self.clock = clock
         self.pause = pause
         self.plan: Plan | None = None
-        self.last_preview = -float("inf")
         self.lock = asyncio.Lock()
 
     async def authorized(self, channel_id: int) -> bool:
@@ -534,11 +536,12 @@ class ArchiveController:
                 else:
                     channels = "\n".join(
                         f"{escape(row['channel_name'][:80])}: <code>{row['channel_id']}</code>"
-                        for row in self.store.user_channels(owner)[:20]
-                        if row["is_active"]
+                        for row in self.store.user_channels(owner, limit=menu.CHANNEL_PAGE_SIZE, active_only=True)
                     )
                     await self.telegram.send(
-                        owner, tr(HELP) + tr("\n\n<b>Connected channels:</b>\n") + (channels or tr("None"))
+                        owner,
+                        tr(HELP) + tr("\n\n<b>Connected channels:</b>\n") + (channels or tr("None")),
+                        reply_markup=menu.keyboard([menu.button(tr("🗂 Archive"), "menu:archive")], menu.back()),
                     )
             except Exception as exc:  # noqa: BLE001 - isolate an external operation, without logging its payload
                 self.plan = None
@@ -550,76 +553,107 @@ class ArchiveController:
                     ),
                 )
 
+    def _continuation_text(self, channel_id: int, continuation: tuple[int, int] | None) -> str:
+        if continuation is None:
+            return ""
+        first, last = continuation
+        return tr(
+            "Remaining range: {first}–{last}. Continue with <code>/archive preview {channel} {first} {last}</code>."
+        ).format(first=first, last=last, channel=channel_id)
+
+    def _continuation_rows(self, channel_id: int, continuation: tuple[int, int] | None):
+        if continuation is None:
+            return []
+        first, last = continuation
+        return [[menu.button(tr("Continue archive"), f"archive:next:{channel_id}:{first}:{last}")]]
+
+    async def _preview_post(self, post, channel_id, owner, allowlist):
+        if reason := precheck(post, allowlist):
+            return None, reason, False
+        if not self.store.reserve_archive(channel_id, owner, post.message_id):
+            return None, tr("Archive reservation rejected"), False
+        candidates = await self.provider.generate_tags(post.text, [], allowlist, max_selected=None)
+        if candidates is None:
+            return None, tr("AI provider failed"), True
+        edit = build_edit(post, candidates, allowlist, None)
+        if not edit:
+            return None, tr("No relevant new tags"), False
+        return Entry(post.message_id, post.fingerprint(), edit.tags), None, False
+
     async def preview(self, selected):
         owner = self.settings.admin_id
         if selected is None:
-            await self.telegram.send(owner, tr("Select a channel and up to 10 consecutive message IDs.\n") + tr(HELP))
+            await self.telegram.send(owner, tr("Select a channel and a range of consecutive message IDs.\n") + tr(HELP))
             return
         channel_id, ids = selected
-        if self.clock() - self.last_preview < PREVIEW_COOLDOWN:
-            await self.telegram.send(owner, tr("Please wait one minute between previews."))
-            return
         if not await self.authorized(channel_id):
             await self.telegram.send(owner, tr("Access denied; bot and owner need edit rights in a connected channel."))
             return
         allowlist = self.store.get_allowed_tags()
-        if not allowlist or not self.settings.max_tags_per_post:
+        if not allowlist:
             await self.telegram.send(owner, tr("Tagging is disabled. Configure /tags first."))
             return
         self.plan = None
-        self.last_preview = self.clock()
-        posts = {
-            post.message_id: post
-            for post in await self.reader.read_posts(channel_id, ids)
-            if post.channel_id == channel_id
-        }
-        entries, skipped, failed, exhausted = [], {}, 0, False
-        for message_id in ids:
-            post = posts.get(message_id)
-            if post is None:
-                skipped[message_id] = tr("Missing or inaccessible post")
-                continue
-            if reason := precheck(post, allowlist):
-                skipped[message_id] = reason
-                continue
-            if exhausted or not self.store.reserve_archive(channel_id, owner, message_id):
-                exhausted = True
-                skipped[message_id] = tr("Daily channel request limit reached")
-                continue
-            candidates = await self.provider.generate_tags(post.text, [], allowlist)
-            if candidates is None:
-                failed += 1
-                skipped[message_id] = tr("AI provider failed")
-                continue
-            tags = filter_new_tags(candidates, allowlist, post.text, existing_tag_entities(post))
-            if not tags:
-                skipped[message_id] = tr("No relevant new tags")
-                continue
-            edit = build_edit(post, candidates, allowlist, self.settings.max_tags_per_post)
-            if edit:
-                entries.append(Entry(message_id, post.fingerprint(), edit.tags))
-            else:
-                skipped[message_id] = tr("No relevant new tags")
+        deadline = self.clock() + PREVIEW_WORK_SECONDS
+        page_end = min(ids.start + PREVIEW_PAGE_SIZE, ids.stop)
+        next_id = ids.start
+        entries, skipped, failed = [], {}, 0
+        while next_id < page_end:
+            if next_id != ids.start and self.clock() >= deadline:
+                break
+            batch = list(range(next_id, min(next_id + READ_CHUNK_SIZE, page_end)))
+            posts = {
+                post.message_id: post
+                for post in await self.reader.read_posts(channel_id, batch)
+                if post.channel_id == channel_id
+            }
+            for message_id in batch:
+                if message_id != ids.start and self.clock() >= deadline:
+                    break
+                post = posts.get(message_id)
+                next_id = message_id + 1
+                if post is None:
+                    skipped[message_id] = tr("Missing or inaccessible post")
+                    continue
+                entry, reason, provider_failed = await self._preview_post(post, channel_id, owner, allowlist)
+                if entry:
+                    entries.append(entry)
+                else:
+                    skipped[message_id] = reason
+                    failed += provider_failed
+        continuation = (next_id, ids.stop - 1) if next_id < ids.stop else None
         total = tr("Skipped: {count}. Provider failures: {failed}.").format(count=len(skipped), failed=failed)
-        if skipped:
-            total += "\n" + "\n".join(f"#{message_id}: {reason}" for message_id, reason in skipped.items())
+        skip_lines = [f"#{message_id}: {reason}" for message_id, reason in skipped.items()]
+        next_text = self._continuation_text(channel_id, continuation)
         if not entries:
-            await self.telegram.send(
+            await menu.send_report(
+                self.telegram,
                 owner,
                 tr("No changes proposed. ") + total,
-                reply_markup=menu.keyboard([menu.button(tr("↩ Archive"), "menu:archive")], menu.back()),
+                skip_lines,
+                next_text,
+                reply_markup=menu.keyboard(
+                    *self._continuation_rows(channel_id, continuation),
+                    [menu.button(tr("↩ Archive"), "menu:archive")],
+                    menu.back(),
+                ),
             )
             return
-        self.plan = Plan(secrets.token_hex(8), channel_id, self.clock() + PLAN_LIFETIME, entries)
-        lines = "\n".join(
+        self.plan = Plan(secrets.token_hex(8), channel_id, self.clock() + PLAN_LIFETIME, entries, continuation)
+        lines = [
             f'<a href="https://t.me/c/{-channel_id - CHANNEL_OFFSET}/{entry.message_id}">#{entry.message_id}</a>: {" ".join(entry.tags)}'
             for entry in entries
-        )
-        await self.telegram.send(
+        ]
+        footer = total + ("\n" + next_text if next_text else "")
+        footer += "\n" + tr(
+            "Apply: <code>/archive apply {token}</code>\nCancel: <code>/archive cancel {token}</code>"
+        ).format(token=self.plan.token)
+        await menu.send_report(
+            self.telegram,
             owner,
-            tr(
-                "<b>Preview only — no channel posts changed.</b>\n{lines}\n{total}\nApply: <code>/archive apply {token}</code>\nCancel: <code>/archive cancel {token}</code>"
-            ).format(lines=lines, total=total, token=self.plan.token),
+            tr("<b>Preview only — no channel posts changed.</b>"),
+            lines + skip_lines,
+            footer,
             link_preview_options={"is_disabled": True},
             reply_markup=menu.keyboard(
                 [
@@ -638,11 +672,13 @@ class ArchiveController:
             return
         self.plan = None
         updated = skipped = failed = 0
+        stopped = False
         details = []
         for entry in plan.entries:
             try:
                 if not await self.authorized(plan.channel_id):
                     details.append(f"#{entry.message_id}" + tr(": Edit access was lost; stopped"))
+                    stopped = True
                     break
                 posts = await self.reader.read_posts(plan.channel_id, [entry.message_id])
                 post = next(
@@ -657,7 +693,7 @@ class ArchiveController:
                     skipped += 1
                     details.append(f"#{entry.message_id}" + tr(": Post changed or is no longer available"))
                     continue
-                edit = build_edit(post, entry.tags, self.store.get_allowed_tags(), self.settings.max_tags_per_post)
+                edit = build_edit(post, entry.tags, self.store.get_allowed_tags(), None)
                 if not edit or edit.tags != entry.tags:
                     skipped += 1
                     details.append(f"#{entry.message_id}" + tr(": Approved tags are no longer available"))
@@ -678,13 +714,21 @@ class ArchiveController:
                 log.warning("Archive edit failed (%s)", type(exc).__name__)
                 failed += 1
                 details.append(f"#{entry.message_id}" + tr(": Edit failed or could not be verified; stopped"))
+                stopped = True
                 break
         remaining = len(plan.entries) - updated - skipped - failed
-        await self.telegram.send(
+        continuation = plan.continuation if remaining == 0 and not stopped else None
+        await menu.send_report(
+            self.telegram,
             owner,
             tr(
                 "<b>Archive tagging finished.</b>\nUpdated: {updated}. Skipped: {skipped}. Failed or uncertain: {failed}. Not attempted: {remaining}."
-            ).format(updated=updated, skipped=skipped, failed=failed, remaining=remaining)
-            + ("\n" + "\n".join(details) if details else ""),
-            reply_markup=menu.keyboard([menu.button(tr("↩ Archive"), "menu:archive")], menu.back()),
+            ).format(updated=updated, skipped=skipped, failed=failed, remaining=remaining),
+            details,
+            self._continuation_text(plan.channel_id, continuation),
+            reply_markup=menu.keyboard(
+                *self._continuation_rows(plan.channel_id, continuation),
+                [menu.button(tr("↩ Archive"), "menu:archive")],
+                menu.back(),
+            ),
         )
