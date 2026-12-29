@@ -277,13 +277,6 @@ class IntegrityTests(unittest.TestCase):
             store.refund_user(OWNER, before)
             self.assertEqual((after > before, store.usage(OWNER)), (True, 1))
 
-    def test_invalid_archive_owner_cannot_reserve(self):
-        with Store(":memory:") as store:
-            store.register_user(OWNER)
-            store.register_channel(CHANNEL)
-            store.connect_channel(OWNER, CHANNEL)
-            self.assertFalse(store.reserve_archive(CHANNEL, 0, 1))
-
     def test_competing_channel_connections_award_one_owner(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier

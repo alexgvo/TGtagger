@@ -23,6 +23,7 @@ READ_CHUNK_SIZE = 50
 PREVIEW_PAGE_SIZE = 100
 PREVIEW_WORK_SECONDS = 90
 PLAN_LIFETIME = 600
+MAX_PROVIDER_FAILURES = 3
 CHANNEL_OFFSET = 10**12
 HELP = (
     "<b>Archive tagging</b>\n"
@@ -41,6 +42,7 @@ class WebPreview:
     force_small: bool
     manual: bool
     safe: bool
+    explicit: bool = True  # False: let Telegram rebuild its automatic preview.
 
     def options(self):
         return self.url, self.force_large, self.force_small
@@ -83,20 +85,27 @@ def valid_preview_url(value: object) -> bool:
 
 
 def web_preview(media) -> WebPreview | None:
-    from telethon.tl.types import WebPage
+    from telethon.tl.types import WebPage, WebPageEmpty, WebPagePending
 
-    if not isinstance(media.webpage, WebPage) or media.webpage.attributes or not valid_preview_url(media.webpage.url):
+    page = media.webpage
+    if not isinstance(page, (WebPage, WebPageEmpty, WebPagePending)) or getattr(page, "attributes", None):
         return None
     if media.force_large_media and media.force_small_media:
         return None
+    # Bots can receive a stub instead of the page even when readers see a preview.
+    # Default previews need no URL; customized ones cannot be preserved without it.
+    explicit = bool(media.manual or media.force_large_media or media.force_small_media)
+    if explicit and not valid_preview_url(page.url):
+        return None
     return WebPreview(
-        media.webpage.url,
-        media.webpage.id,
-        media.webpage.hash,
+        page.url or "",
+        page.id,
+        getattr(page, "hash", 0),
         bool(media.force_large_media),
         bool(media.force_small_media),
         bool(media.manual),
         bool(media.safe),
+        explicit,
     )
 
 
@@ -111,6 +120,7 @@ class ArchivePost:
     invert_media: bool = False
     media_identity: str = ""
     preview: WebPreview | None = None
+    unsupported: str = ""
 
     def fingerprint(self) -> str:
         # MTProto objects implement bytes() for lossless wire representation.
@@ -146,14 +156,6 @@ def can_tag(post: ArchivePost) -> bool:
 
     if not post.text.strip() or post.kind not in ("text", "caption", "webpage"):
         return False
-    if post.kind != "webpage" and post.preview is not None:
-        return False
-    if post.kind == "webpage" and (
-        post.preview is None
-        or not valid_preview_url(post.preview.url)
-        or (post.preview.force_large and post.preview.force_small)
-    ):
-        return False
     if post.reply_markup is not None and not isinstance(post.reply_markup, ReplyInlineMarkup):
         return False
     supported = {
@@ -187,6 +189,36 @@ def can_tag(post: ArchivePost) -> bool:
     )
 
 
+def unsupported_detail(post: ArchivePost) -> str:
+    """Name the Telegram type for the owner's report, never the post content."""
+    if post.unsupported:
+        return post.unsupported
+    return ", ".join(sorted({type(item).__name__ for item in (post.reply_markup, *post.entities) if item is not None}))
+
+
+class ArchiveVerificationError(RuntimeError):
+    def __init__(self, detail: str):
+        self.detail = f"unverified: {detail}"
+        super().__init__(f"Archive preview edit could not be verified: {detail}")
+
+
+def preview_mismatch(current: ArchivePost | None, edit: ArchiveEdit) -> str:
+    """Name the parts that differ after an accepted edit; empty when verified."""
+    if current is None:
+        return "post"
+    before, after = edit.preview, current.preview
+    lost = after is None and (before.explicit or before.url)
+    changed = after is not None and before.explicit and after.options() != before.options()
+    checks = {
+        "preview": lost or changed,
+        "text": current.text != edit.text,
+        "entities": current.entities != edit.entities,
+        "buttons": current.reply_markup != edit.reply_markup,
+        "position": current.invert_media != edit.invert_media,
+    }
+    return ", ".join(name for name, different in checks.items() if different)
+
+
 def existing_tag_entities(post: ArchivePost) -> list[dict]:
     from telethon.tl.types import MessageEntityHashtag
 
@@ -201,10 +233,9 @@ def precheck(post: ArchivePost, allowed: list[str]) -> str | None:
     if not post.text.strip():
         return tr("No text or caption")
     if not can_tag(post):
-        return tr("Unsupported media, formatting or message type")
+        return tr("Unsupported media, formatting or message type") + f" ({unsupported_detail(post)})"
     entities = existing_tag_entities(post)
-    available = [candidate for tag in allowed for candidate in filter_new_tags([tag], [tag], post.text, entities)]
-    if not available:
+    if not any(filter_new_tags([tag], [tag], post.text, entities) for tag in allowed):
         return tr("All allowed tags already present")
     return None
 
@@ -392,8 +423,8 @@ class MTProtoArchive:
             media = message.media
             preview = None
             kind, identity = "unsupported", ""
-            if not any(
-                getattr(message, key, None)
+            blocked = [
+                key
                 for key in (
                     "grouped_id",
                     "via_bot_id",
@@ -403,7 +434,9 @@ class MTProtoArchive:
                     "rich_message",
                     "suggested_post",
                 )
-            ):
+                if getattr(message, key, None)
+            ]
+            if not blocked:
                 if media is None or isinstance(media, MessageMediaEmpty):
                     kind, identity = "text", ""
                 elif isinstance(media, MessageMediaPhoto) and isinstance(media.photo, Photo) and not media.ttl_seconds:
@@ -417,6 +450,8 @@ class MTProtoArchive:
                     kind, identity = "caption", f"document:{media.document.id}:{bool(media.spoiler)}"
                 elif isinstance(media, MessageMediaWebPage) and (preview := web_preview(media)) is not None:
                     kind, identity = "webpage", "webpage"
+            page = type(media.webpage).__name__ if isinstance(media, MessageMediaWebPage) else ""
+            unsupported = ", ".join(blocked) or " ".join(filter(None, (type(media).__name__, page)))
             identity += f":{message.edit_date}"
             posts.append(
                 ArchivePost(
@@ -429,6 +464,7 @@ class MTProtoArchive:
                     bool(getattr(message, "invert_media", False)),
                     identity,
                     preview,
+                    unsupported if kind == "unsupported" else "",
                 )
             )
         return posts
@@ -440,11 +476,7 @@ class MTProtoArchive:
 
         client, peer = await self._peer(channel_id)
         preview = edit.preview
-        if preview is not None and (
-            not valid_preview_url(preview.url) or (preview.force_large and preview.force_small)
-        ):
-            raise ValueError("Invalid archive preview")
-        # Telegram must reject the entire edit if the specified preview is unavailable.
+        # Telegram must reject the entire edit if an explicitly specified preview is unavailable.
         media = (
             InputMediaWebPage(
                 preview.url,
@@ -452,7 +484,7 @@ class MTProtoArchive:
                 force_small_media=preview.force_small,
                 optional=False,
             )
-            if preview
+            if preview and preview.explicit
             else None
         )
         try:
@@ -484,17 +516,8 @@ class MTProtoArchive:
             except ArchiveFloodWaitError as exc:
                 # The edit was already accepted; its result cannot be assumed unchanged.
                 raise ArchiveFloodWaitError(exc.seconds, verification_pending=True) from None
-            if (
-                current is None
-                or current.preview is None
-                or current.preview.options() != preview.options()
-                or current.preview.safe != preview.safe
-                or current.text != edit.text
-                or current.entities != edit.entities
-                or current.reply_markup != edit.reply_markup
-                or current.invert_media != edit.invert_media
-            ):
-                raise RuntimeError("Archive preview edit could not be verified")
+            if mismatch := preview_mismatch(current, edit):
+                raise ArchiveVerificationError(mismatch)
 
 
 @dataclass(frozen=True)
@@ -641,10 +664,11 @@ class ArchiveController:
         return [[menu.button(tr("Continue archive"), f"archive:next:{channel_id}:{first}:{last}")]]
 
     async def _preview_post(self, post, channel_id, owner, allowlist):
+        """Return entry, skip reason and provider failure; None means the provider was not called."""
         if reason := precheck(post, allowlist):
-            return None, reason, False
+            return None, reason, None
         if not self.store.reserve_archive(channel_id, owner, post.message_id):
-            return None, tr("Archive reservation rejected"), False
+            return None, tr("Archive reservation rejected"), None
         candidates = await self.provider.generate_tags(post.text, [], allowlist, max_selected=None)
         if candidates is None:
             return None, tr("AI provider failed"), True
@@ -673,6 +697,7 @@ class ArchiveController:
         page_end = min(ids.start + PREVIEW_PAGE_SIZE, ids.stop)
         next_id = ids.start
         entries, skipped, failed = [], {}, 0
+        failure_streak = []
         while next_id < page_end:
             if next_id != ids.start and self.clock() >= deadline:
                 break
@@ -695,9 +720,19 @@ class ArchiveController:
                     entries.append(entry)
                 else:
                     skipped[message_id] = reason
-                    failed += provider_failed
+                    failed += bool(provider_failed)
+                if provider_failed:
+                    failure_streak.append(message_id)
+                elif provider_failed is False:
+                    failure_streak.clear()
+                if len(failure_streak) == MAX_PROVIDER_FAILURES:
+                    # Leave the failed posts and everything after them to a later continuation.
+                    next_id = page_end = failure_streak[0]
+                    break
         continuation = (next_id, ids.stop - 1) if next_id < ids.stop else None
         total = tr("Skipped: {count}. Provider failures: {failed}.").format(count=len(skipped), failed=failed)
+        if len(failure_streak) == MAX_PROVIDER_FAILURES:
+            total += "\n" + tr("The AI provider keeps failing. Stopped; continue later from #{id}.").format(id=next_id)
         skip_lines = [f"#{message_id}: {reason}" for message_id, reason in skipped.items()]
         next_text = self._continuation_text(channel_id, continuation)
         if not entries:
@@ -811,7 +846,10 @@ class ArchiveController:
             except Exception as exc:  # noqa: BLE001 - isolate an external operation, without logging its payload
                 log.warning("Archive edit failed (%s)", type(exc).__name__)
                 failed += 1
-                details.append(f"#{entry.message_id}" + tr(": Edit failed or could not be verified; stopped"))
+                detail = getattr(exc, "detail", type(exc).__name__)
+                details.append(
+                    f"#{entry.message_id}" + tr(": Edit failed or could not be verified; stopped") + f" ({detail})"
+                )
                 stopped = True
                 break
         remaining = len(plan.entries) - updated - skipped - failed

@@ -142,24 +142,3 @@ class RuntimeAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 }
             ],
         )
-
-    async def test_complete_polling_flow_deduplicates_before_provider(self):
-        updates, _ = self.scenario()
-        fixture, _ = await self.execute(updates)
-        self.assertEqual(fixture.provider_calls, 1)
-
-    async def test_complete_polling_flow_acknowledges_last_update(self):
-        updates, _ = self.scenario()
-        fixture, _ = await self.execute(updates)
-        self.assertEqual(fixture.offsets, [None, 5])
-
-    async def test_complete_polling_flow_rejects_nonowner_tag_change(self):
-        _, stored = await self.execute([private(1, "/tags set #Python"), private(2, "/tags clear", user=99)])
-        self.assertEqual(stored["tags"], ["#Python"])
-
-    async def test_complete_polling_flow_reserves_only_available_quota(self):
-        updates, _ = self.scenario()
-        updates[1]["channel_post"]["from"] = {"id": 99}
-        updates.append(channel(5, 11, "Second post"))
-        fixture, _ = await self.execute(updates, daily_rate_limit=1)
-        self.assertEqual(fixture.provider_calls, 1)

@@ -251,7 +251,7 @@ class Store:
         return changed.rowcount == 1
 
     def _reserve(self, chat_id: int, message_id: int, kind: str, owner: int | None = None) -> int | None:
-        if message_id <= 0 or (kind == "archive" and (owner is None or owner <= 0)):
+        if message_id <= 0:
             return None
         now = self.clock().astimezone(UTC)
         with self._transaction():

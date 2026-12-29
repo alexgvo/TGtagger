@@ -23,7 +23,7 @@ from telethon.tl.types import (
     WebPageEmpty,
 )
 
-from tgtagger.archive import MTProtoArchive, build_edit, can_tag, valid_preview_url
+from tgtagger.archive import MTProtoArchive, build_edit, can_tag, precheck, valid_preview_url
 from tgtagger.config import Settings
 from tgtagger.storage import Store
 
@@ -119,19 +119,23 @@ class ArchiveTransportTests(unittest.IsolatedAsyncioTestCase):
         await self.adapter.authorize(CHANNEL, OWNER)
         self.assertEqual(await self.adapter.read_posts(CHANNEL, [1]), [])
 
-    async def test_incomplete_web_preview_skipped(self):
-        self.client.raw_messages = [
-            Message(
-                id=1,
-                peer_id=PeerChannel(RAW_CHANNEL),
-                post=True,
-                message="web",
-                media=MessageMediaWebPage(WebPageEmpty(1)),
-            )
-        ]
+    async def test_default_preview_stub_is_tagged_and_left_for_telegram_to_rebuild(self):
+        for url in (None, "https://example.test/article"):
+            with self.subTest(url=url):
+                self.set_web_preview()
+                self.client.raw_messages[0].media = MessageMediaWebPage(WebPageEmpty(1, url))
+                await self.adapter.authorize(CHANNEL, OWNER)
+                post = (await self.adapter.read_posts(CHANNEL, [1]))[0]
+                await self.adapter.edit_post(CHANNEL, 1, build_edit(post, ["AI"], ["AI"], 5))
+                request = [item for item in self.client.requests if isinstance(item, EditMessageRequest)][-1]
+                self.assertEqual((request.message, request.media, request.no_webpage), ("original\n\n#AI", None, False))
+
+    async def test_customized_preview_stub_without_url_is_skipped(self):
+        self.set_web_preview()
+        self.client.raw_messages[0].media = MessageMediaWebPage(WebPageEmpty(1), force_large_media=True)
         await self.adapter.authorize(CHANNEL, OWNER)
-        posts = await self.adapter.read_posts(CHANNEL, [1])
-        self.assertFalse(can_tag(posts[0]))
+        post = (await self.adapter.read_posts(CHANNEL, [1]))[0]
+        self.assertIn("(MessageMediaWebPage WebPageEmpty)", precheck(post, ["AI"]))
 
     def set_web_preview(self, url="https://example.test/article", large=True, small=False):
         markup = ReplyInlineMarkup([KeyboardInlineButtonRow([KeyboardInlineButton("Open", InlineButtonTypeUrl(url))])])
@@ -196,7 +200,7 @@ class ArchiveTransportTests(unittest.IsolatedAsyncioTestCase):
         await self.adapter.authorize(CHANNEL, OWNER)
         post = (await self.adapter.read_posts(CHANNEL, [1]))[0]
         self.client.reflect_edit = False
-        with self.assertRaisesRegex(RuntimeError, "could not be verified"):
+        with self.assertRaisesRegex(RuntimeError, "could not be verified: text, entities"):
             await self.adapter.edit_post(CHANNEL, 1, build_edit(post, ["AI"], ["AI"], 5))
 
     async def test_conflicting_preview_size_flags_unsupported(self):
